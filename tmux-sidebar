@@ -25,6 +25,7 @@ import unicodedata
 
 SEP = "\x1f"
 EMPTY_SINCE = {}
+HOVER = [None]  # indice da linha sob o mouse (mostra o "x" de fechar)
 
 
 def tmux(*args):
@@ -177,13 +178,14 @@ def render(session, rows_out, width, me=None, geo=None):
     for w in wins:
         if not w["panes"] and w["sidebars"]:
             first = EMPTY_SINCE.setdefault(w["id"], now)
-            if now - first > 1:
+            if now - first > 0.25:
                 tmux("kill-window", "-t", w["id"])
         else:
             EMPTY_SINCE.pop(w["id"], None)
     wins = [w for w in wins if w["panes"]]
     dim, rst, bold = "\x1b[2m", "\x1b[0m", "\x1b[1m"
     green, orange, rev = "\x1b[32m", "\x1b[33m", "\x1b[7m"
+    nw = max([len(w["idx"]) for w in wins] + [1])
     lines = []
     rows_out.clear()
     lines.append(f"{dim}{clip(' ABAS', width - 3)}{rst}{dim} + {rst}")
@@ -203,11 +205,19 @@ def render(session, rows_out, width, me=None, geo=None):
                 num = w["idx"] if i == 0 else " "
                 conn = "┌" if i == 0 else ("└" if i == n - 1 else "├")
             sel = w["active"] and p["active"]
+            hov = HOVER[0] == len(lines)
+            red = "\x1b[31m"
             if sel:
-                line = f"{rev}{bold}{clip(f'{num:>1}{conn} {icon} {title}', width - 1)} {rst}"
+                if hov:
+                    line = f"{rev}{bold}{clip(f'{num:>{nw}}{conn} {icon} {title}', width - 4)} x  {rst}"
+                else:
+                    line = f"{rev}{bold}{clip(f'{num:>{nw}}{conn} {icon} {title}', width - 1)} {rst}"
             else:
-                pre = f"{num:>1}{conn} "
-                line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 1 - len(pre) - 2)} "
+                pre = f"{num:>{nw}}{conn} "
+                if hov:
+                    line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 4 - len(pre) - 2)} {red}x{rst}  "
+                else:
+                    line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 1 - len(pre) - 2)} "
             lines.append(line)
             rows_out.append(("pane", (w["id"], p["id"], n)))
     lines.append("")
@@ -223,7 +233,7 @@ def run():
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
-    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1004h")
+    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?1004h")
     sys.stdout.flush()
     rows = []
     last = None
@@ -281,16 +291,32 @@ def run():
                 if m:
                     btn, _x, y, kind = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
                     buf = buf[m.end():]
+                    if btn >= 32 and btn not in (64, 65):
+                        # movimento do mouse: so redesenha quando muda a linha sob o cursor
+                        row = rows[y - 1] if 0 < y <= len(rows) else None
+                        hv = y - 1 if row and row[0] == "pane" else None
+                        if hv != HOVER[0]:
+                            HOVER[0] = hv
+                            draw(True)
+                        continue
                     if btn in (64, 65) and kind == "M":
                         tmux("select-window", "-t", ":+" if btn == 65 else ":-", ";",
                              "select-pane", "-t", me, "-l")
-                    elif (kind == "M" and btn == 0) or (kind == "m" and btn == 1):
+                    elif (kind == "M" and btn == 0) or (kind == "m" and btn in (0, 1)):
                         row = rows[y - 1] if 0 < y <= len(rows) else None
-                        if row and row[0] == "new" and (y > 1 or _x >= width - 3):
+                        xhit = bool(row and row[0] == "pane" and _x >= width - 3 and HOVER[0] == y - 1)
+                        if btn == 0 and xhit != (kind == "m"):
+                            # clique no x: ignora o apertar, age no soltar
+                            if kind == "M":
+                                draw(True)
+                                continue
+                        if kind == "m" and btn == 0 and not xhit:
+                            continue
+                        if row and row[0] == "new" and btn == 0 and (y > 1 or _x >= width - 3):
                             new(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
                         elif row and row[0] == "pane":
                             wid, pid, npanes = row[1]
-                            if btn == 1:
+                            if btn == 1 or xhit:
                                 # age no SOLTAR do botao: fechar no apertar troca o foco antes do release e o terminal cola a selecao
                                 # ultimo painel real: fecha a janela de uma vez (senao sobra so a sidebar)
                                 tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
@@ -311,7 +337,7 @@ def run():
                     break
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+        sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
