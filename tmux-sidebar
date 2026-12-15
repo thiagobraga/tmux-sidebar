@@ -209,13 +209,13 @@ def render(session, rows_out, width, me=None, geo=None):
             red = "\x1b[31m"
             if sel:
                 if hov:
-                    line = f"{rev}{bold}{clip(f'{num:>{nw}}{conn} {icon} {title}', width - 4)} x  {rst}"
+                    line = f"{rev}{bold}{clip(f'{num:>{nw}}{conn} {icon} {title}', width - 3)} × {rst}"
                 else:
                     line = f"{rev}{bold}{clip(f'{num:>{nw}}{conn} {icon} {title}', width - 1)} {rst}"
             else:
                 pre = f"{num:>{nw}}{conn} "
                 if hov:
-                    line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 4 - len(pre) - 2)} {red}x{rst}  "
+                    line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 3 - len(pre) - 2)} {red}×{rst} "
                 else:
                     line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 1 - len(pre) - 2)} "
             lines.append(line)
