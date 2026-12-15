@@ -5,6 +5,7 @@ Uso:
   tmux-sidebar run          roda dentro do painel da sidebar (desenha a lista)
   tmux-sidebar sync         garante uma sidebar em toda janela (ou remove todas se desligada)
   tmux-sidebar toggle       liga/desliga em todas as janelas
+  tmux-sidebar new [dir]    nova janela ja com sidebar (sem redimensionar o shell)
 
 Opcoes do tmux (set -g):
   @sidebar-side   left | right   (padrao left)
@@ -14,6 +15,7 @@ import fcntl
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -22,6 +24,7 @@ import tty
 import unicodedata
 
 SEP = "\x1f"
+EMPTY_SINCE = {}
 
 
 def tmux(*args):
@@ -37,11 +40,11 @@ def opt(name, default):
 # ---------------------------------------------------------------- sync/toggle
 
 def sidebar_panes():
-    out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{window_id}}{SEP}#{{@sidebar}}")
+    out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{window_id}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
     res = []
     for line in out.splitlines():
-        pid, wid, flag = (line.split(SEP) + ["", "", ""])[:3]
-        if flag == "1":
+        pid, wid, flag, start = (line.split(SEP) + ["", "", "", ""])[:4]
+        if flag == "1" or "tmux-sidebar run" in start:
             res.append((pid, wid))
     return res
 
@@ -76,6 +79,29 @@ def sync():
             tmux("select-pane", "-t", pid, "-T", "sidebar")
 
 
+def new(path=None):
+    # a sidebar nasce primeiro e o shell nasce ja na largura final: nada e redimensionado
+    side = opt("@sidebar-side", "left")
+    width = int(opt("@sidebar-width", "26"))
+    path = path or tmux("display", "-p", "#{pane_current_path}")
+    me = os.path.realpath(sys.argv[0])
+    target = os.environ.get("TMUX_PANE", "")
+    out = tmux("new-window", "-d", *(["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []), "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
+               "-c", path, f"exec {me} run")
+    sb, ww, wid = out.split(SEP)
+    tmux("set", "-p", "-t", sb, "@sidebar", "1")
+    tmux("select-pane", "-t", sb, "-T", "sidebar")
+    flags = ["-h", "-l", str(int(ww) - width - 1), "-c", path, "-t", sb]
+    if side != "left":
+        flags.insert(1, "-b")
+    tmux("split-window", *flags)
+    # espera a sidebar desenhar o primeiro frame (ate 0,6 s) antes de mostrar a janela
+    for _ in range(60):
+        if tmux("display", "-p", "-t", sb, "#{@sidebar-ready}") == "1":
+            break
+        time.sleep(0.01)
+    # so mostra a janela depois de pronta (sidebar + shell no lugar): sem frame intermediario
+    tmux("select-window", "-t", wid)
 def toggle():
     now = opt("@sidebar-enabled", "on")
     tmux("set", "-g", "@sidebar-enabled", "off" if now == "on" else "on")
@@ -118,19 +144,22 @@ def agent_icon(cmd, title):
     return "$", False
 
 
-def snapshot(session):
+def snapshot(session, me=None, geo=None):
     fmt = SEP.join([
         "#{window_id}", "#{window_index}", "#{window_active}", "#{window_bell_flag}",
         "#{window_activity_flag}", "#{pane_id}", "#{pane_active}", "#{pane_title}",
         "#{pane_current_command}", "#{@sidebar}", "#{pane_current_path}", "#{host}",
+        "#{pane_width}", "#{pane_height}", "#{@sidebar-width}",
     ])
     wins = {}
     order = []
     for line in tmux("list-panes", "-s", "-t", session, "-F", fmt).splitlines():
         f = line.split(SEP)
-        if len(f) < 12:
+        if len(f) < 15:
             continue
-        wid, idx, wact, bell, act, pid, pact, title, cmd, sb, path, host = f[:12]
+        wid, idx, wact, bell, act, pid, pact, title, cmd, sb, path, host, pw, ph, want = f[:15]
+        if pid == me and geo is not None:
+            geo.update(w=int(pw), h=int(ph), want=want or "26", visible=wact == "1")
         if wid not in wins:
             wins[wid] = dict(id=wid, idx=idx, active=wact == "1", bell=bell == "1", panes=[], sidebars=0)
             order.append(wid)
@@ -141,12 +170,17 @@ def snapshot(session):
     return [wins[w] for w in order]
 
 
-def render(session, rows_out, width):
-    wins = snapshot(session)
+def render(session, rows_out, width, me=None, geo=None):
+    wins = snapshot(session, me, geo)
     # janela so com a sidebar: fecha
+    now = time.time()
     for w in wins:
         if not w["panes"] and w["sidebars"]:
-            tmux("kill-window", "-t", w["id"])
+            first = EMPTY_SINCE.setdefault(w["id"], now)
+            if now - first > 1:
+                tmux("kill-window", "-t", w["id"])
+        else:
+            EMPTY_SINCE.pop(w["id"], None)
     wins = [w for w in wins if w["panes"]]
     dim, rst, bold = "\x1b[2m", "\x1b[0m", "\x1b[1m"
     green, orange, rev = "\x1b[32m", "\x1b[33m", "\x1b[7m"
@@ -175,7 +209,7 @@ def render(session, rows_out, width):
                 pre = f"{num:>1}{conn} "
                 line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 1 - len(pre) - 2)} "
             lines.append(line)
-            rows_out.append(("pane", (w["id"], p["id"])))
+            rows_out.append(("pane", (w["id"], p["id"], n)))
     lines.append("")
     lines.append(f"{dim} + nova aba{rst}")
     rows_out.append(None)
@@ -184,8 +218,8 @@ def render(session, rows_out, width):
 
 
 def run():
-    session = tmux("display", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
     me = os.environ.get("TMUX_PANE", "")
+    session = tmux("display", "-p", "-t", me, "#{session_id}")
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
@@ -193,57 +227,81 @@ def run():
     sys.stdout.flush()
     rows = []
     last = None
-
-    def draw():
-        nonlocal last
-        w = int(tmux("display", "-p", "-t", me, "#{pane_width}") or 26)
-        h = int(tmux("display", "-p", "-t", me, "#{pane_height}") or 24)
-        lines = render(session, rows, w)
+    width = 26
+    # SIGWINCH (do tmux ou de um hook) acorda o select via pipe: redesenho imediato, sem polling rapido
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+    signal.set_wakeup_fd(wake_w)
+    signal.signal(signal.SIGWINCH, lambda *_: None)
+    def draw(force=False):
+        nonlocal last, width
+        geo = {}
+        # uma unica chamada ao tmux por redesenho
+        lines = render(session, rows, width, me, geo)
+        if not geo:
+            return
+        if geo["w"] != width:
+            width = geo["w"]
+            lines = render(session, rows, width, me, geo)
+        if str(width) != geo["want"] and geo["visible"]:
+            tmux("resize-pane", "-t", me, "-x", geo["want"])
+            return
+        if not geo["visible"] and not force:
+            return
+        h = geo["h"]
         frame = "\x1b[H" + "".join(f"{ln}\x1b[K\r\n" for ln in lines[:h - 1]) + "\x1b[J"
         if frame != last:
             sys.stdout.write(frame)
             sys.stdout.flush()
             last = frame
-
     def bounce():
         # devolve o foco para o painel real da janela
         tmux("select-pane", "-t", me, "-l")
-
     try:
-        draw()
+        draw(True)
+        tmux("set", "-p", "-t", me, "@sidebar-ready", "1")
         buf = ""
         while True:
-            r, _, _ = select.select([fd], [], [], 1.0)
+            r, _, _ = select.select([fd, wake_r], [], [], 1.0)
+            if wake_r in r:
+                try:
+                    os.read(wake_r, 4096)
+                except BlockingIOError:
+                    pass
+                draw()
             if not r:
                 draw()
+                continue
+            if fd not in r:
                 continue
             buf += os.read(fd, 4096).decode("utf-8", "ignore")
             while buf:
                 m = re.match(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", buf)
                 if m:
                     btn, _x, y, kind = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
-                    width = int(tmux("display", "-p", "-t", me, "#{pane_width}") or 26)
                     buf = buf[m.end():]
                     if btn in (64, 65) and kind == "M":
-                        tmux("select-window", "-t", ":+" if btn == 65 else ":-")
-                        bounce()
-                    elif kind == "M" and btn in (0, 1):
+                        tmux("select-window", "-t", ":+" if btn == 65 else ":-", ";",
+                             "select-pane", "-t", me, "-l")
+                    elif (kind == "M" and btn == 0) or (kind == "m" and btn == 1):
                         row = rows[y - 1] if 0 < y <= len(rows) else None
                         if row and row[0] == "new" and (y > 1 or _x >= width - 3):
-                            tmux("new-window", "-c", tmux("display", "-p", "-t", session, "#{pane_current_path}"))
+                            new(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
                         elif row and row[0] == "pane":
-                            wid, pid = row[1]
+                            wid, pid, npanes = row[1]
                             if btn == 1:
-                                tmux("kill-pane", "-t", pid)
+                                # age no SOLTAR do botao: fechar no apertar troca o foco antes do release e o terminal cola a selecao
+                                # ultimo painel real: fecha a janela de uma vez (senao sobra so a sidebar)
+                                tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
                             else:
-                                tmux("select-window", "-t", wid)
-                                tmux("select-pane", "-t", pid)
-                    draw()
+                                tmux("select-window", "-t", wid, ";", "select-pane", "-t", pid)
+                    draw(True)
                     continue
                 if buf.startswith("\x1b[I"):
                     buf = buf[3:]
                     bounce()
-                    draw()
+                    draw(True)
                     continue
                 if buf.startswith("\x1b[O"):
                     buf = buf[3:]
@@ -255,8 +313,9 @@ def run():
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
-
-
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    {"run": run, "sync": sync, "toggle": toggle}[cmd]()
+    if cmd == "new":
+        new(*sys.argv[2:3])
+    else:
+        {"run": run, "sync": sync, "toggle": toggle}[cmd]()
