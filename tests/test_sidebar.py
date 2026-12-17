@@ -157,8 +157,9 @@ class ClickRows(Base):
         srv = self.srv
         ids = {i: srv.t("display", "-p", "-t", f"t:{i}", "#{window_id}") for i in (1, 2, 3)}
         pid = int(srv.t("display", "-p", "-t", self.sbs[1], "#{pane_pid}"))
-        n = len(srv.calls())
         srv.t("select-window", "-t", "t:2")  # a sidebar da janela 1 fica escondida
+        # conta so depois da troca: um list-panes de um tick anterior a ela ainda ve a janela 1 visivel
+        n = len(srv.calls())
         # ela desenha uma vez ao descobrir que ficou escondida (o frame guardado pelo tmux)
         self.assertTrue(wait_until(lambda: self.listings(n), timeout=2.5), "a sidebar nao notou que ficou escondida")
         # nova janela na frente: a lista nova desloca todas as linhas, o frame guardado continua o antigo
