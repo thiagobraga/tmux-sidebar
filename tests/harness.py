@@ -20,6 +20,7 @@ from importlib.machinery import SourceFileLoader
 HERE = os.path.dirname(os.path.abspath(__file__))
 # SIDEBAR_SCRIPT permite rodar os testes contra outra copia do script (ex.: o HEAD antigo)
 SCRIPT = os.path.realpath(os.environ.get("SIDEBAR_SCRIPT") or os.path.join(HERE, "..", "tmux-sidebar"))
+README = os.path.join(HERE, "..", "README.md")
 SEP = "\x1f"
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 HOOKS = ["session-window-changed", "after-select-pane", "after-split-window",
@@ -30,7 +31,7 @@ WAKE_HOOKS = HOOKS + ["client-attached"]
 class Server:
     """Servidor tmux proprio, com uma copia do script (pkill do teste so acha as copias dele)."""
 
-    def __init__(self, script=SCRIPT, hooks=False, shim=False, attached=True):
+    def __init__(self, script=SCRIPT, hooks=False, shim=False, attached=True, conf=False):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="sbtest-"))
         self.sock = os.path.join(self.dir, "sock")
         self.script = os.path.join(self.dir, "tmux-sidebar")
@@ -52,6 +53,9 @@ class Server:
             self.log = os.path.join(self.dir, "tmux.log")
             if shim:
                 self._install_shim()
+            if conf:
+                # primeiro o README: os `set-hook -g` dele substituem o indice 0 e apagariam os hooks do teste
+                self.source_readme()
             if hooks == "wake":
                 # hooks recomendados no README: so acordam as sidebars visiveis
                 for h in WAKE_HOOKS:
@@ -66,6 +70,24 @@ class Server:
         except BaseException:
             self.close()
             raise
+
+    def source_readme(self):
+        """Aplica o trecho de tmux.conf do README (a fonte da verdade): o teste usa a configuracao que o usuario copia."""
+        with open(README) as f:
+            # o bloco logo depois de "No `~/.tmux.conf`:" (nao o primeiro bloco tmux qualquer do arquivo)
+            m = re.search(r"No `~/\.tmux\.conf`:\s*```tmux\n(.*?)```", f.read(), re.S)
+        if not m:
+            raise RuntimeError("trecho de tmux.conf nao encontrado no README")
+        path = os.path.join(self.dir, "readme.conf")
+        with open(path, "w") as f:
+            f.write(m.group(1).replace("~/.local/bin/tmux-sidebar", self.script))
+        r = subprocess.run(["tmux", "-S", self.sock, "source-file", path], capture_output=True, text=True)
+        if r.returncode or r.stderr:
+            raise RuntimeError(f"trecho do README com erro: {r.stderr}")
+
+    def click(self, x, y, button=0):
+        """Clique no terminal de fora (o pty do cliente): o tmux o trata como mouse de verdade e roda os binds."""
+        os.write(self._master, f"\x1b[<{button};{x};{y}M\x1b[<{button};{x};{y}m".encode())
 
     def attach(self):
         """Cliente de verdade preso a um pty: sem ele a sessao e "detached" e nenhuma sidebar conta como visivel."""

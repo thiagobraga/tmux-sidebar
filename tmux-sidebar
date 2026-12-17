@@ -7,6 +7,7 @@ Uso:
   tmux-sidebar toggle       liga/desliga em todas as janelas
   tmux-sidebar new [dir]    nova janela ja com sidebar (sem redimensionar o shell)
   tmux-sidebar wake         acorda (redesenha) so as sidebars visiveis; para os hooks do tmux
+  tmux-sidebar prune        fecha panes restaurados pelo resurrect que viraram shell com titulo "sidebar" e roda o sync
 
 Opcoes do tmux (set -g):
   @sidebar-side   left | right   (padrao left)
@@ -33,6 +34,7 @@ HOVER = [None]  # indice da linha sob o mouse (mostra o "x" de fechar)
 CHILDREN = []  # processos `new` soltos pelo clique em "+ nova aba"
 HIDDEN_PROBE = 5.0  # segundos entre as sondas de visibilidade de uma sidebar escondida (sem hooks `wake`)
 LOG_MAX = 256 * 1024
+EMPTY_CLICK = [0.0]  # instante do ultimo clique em area vazia (duplo clique abre aba)
 
 
 def tmux(*args):
@@ -62,9 +64,26 @@ def sidebar_panes():
     return res
 
 
-def sync():
-    lock = open(f"/tmp/tmux-sidebar-{os.getuid()}.lock", "w")
+def runtime_path(name):
+    # $XDG_RUNTIME_DIR (privada do usuario) primeiro, se a pasta existir; sem ela, a pasta temporaria
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(base if base and os.path.isdir(base) else tempfile.gettempdir(), name)
+
+
+def lock_sync():
+    # O_NOFOLLOW e sem truncar: link simbolico plantado no lugar do lock nao e seguido nem apaga o alvo.
+    # Se nao der para abrir, o sync segue sem lock (sidebar repetida por corrida o proximo sync fecha)
+    try:
+        fd = os.open(runtime_path(f"tmux-sidebar-{os.getuid()}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return None
+    lock = os.fdopen(fd, "r+")  # o lock vale enquanto o objeto viver (ate o fim do sync)
     fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def sync():
+    lock = lock_sync()
     enabled = opt("@sidebar-enabled", "on") == "on"
     have = {}
     for pid, wid in sidebar_panes():
@@ -92,6 +111,16 @@ def sync():
             tmux("select-pane", "-t", pid, "-T", "sidebar")
 
 
+def prune():
+    # panes restaurados pelo resurrect: titulo "sidebar" mas sem ser sidebar de verdade (viraram shell); a sidebar real fica
+    out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{pane_title}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
+    for line in out.splitlines():
+        pid, title, flag, start = (line.split(SEP) + ["", "", "", ""])[:4]
+        if title == "sidebar" and not is_sidebar(flag, start):
+            tmux("kill-pane", "-t", pid)
+    sync()
+
+
 def new(path=None):
     # a sidebar nasce primeiro e o shell nasce ja na largura final: nada e redimensionado
     side = opt("@sidebar-side", "left")
@@ -99,7 +128,12 @@ def new(path=None):
     path = path or tmux("display", "-p", "#{pane_current_path}")
     me = os.path.realpath(sys.argv[0])
     target = os.environ.get("TMUX_PANE", "")
-    out = tmux("new-window", "-d", *(["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []), "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
+    where = ["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []
+    if opt("@sidebar-enabled", "on") != "on":
+        # sidebar desligada: janela normal no diretorio, ja selecionada
+        tmux("new-window", *where, "-c", path)
+        return
+    out = tmux("new-window", "-d", *where, "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
                "-c", path, f"exec {me} run")
     sb, ww, wid = out.split(SEP)
     tmux("set", "-p", "-t", sb, "@sidebar", "1")
@@ -310,7 +344,7 @@ def log_error():
     if tb == LAST_ERROR[0]:
         return
     LAST_ERROR[0] = tb
-    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "tmux-sidebar.log")
+    path = runtime_path("tmux-sidebar.log")
     try:
         # O_NOFOLLOW: link simbolico plantado no lugar do log nao e seguido; qualquer falha so desiste de logar
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -346,14 +380,21 @@ def run():
     signal.set_wakeup_fd(wake_w)
     signal.signal(signal.SIGWINCH, lambda *_: None)
     def draw():
-        nonlocal last, width, hidden, probe_at, asked
+        nonlocal last, width, hidden, probe_at, asked, session
         geo = {}
         # `rows` so troca depois dos retornos antecipados (largura errada, sem geo): clique/hover usam as linhas do ultimo frame calculado para a tela
         fresh = []
         # uma unica chamada ao tmux por redesenho
         lines = render(session, fresh, width, me, geo)
         if not geo:
-            return
+            # a janela da sidebar pode ter mudado de sessao (move-window, join-pane): acha a sessao atual dela e desenha essa
+            now = tmux("display", "-p", "-t", me, "#{session_id}")
+            if not now or now == session:
+                return
+            session = now
+            lines = render(session, fresh, width, me, geo)
+            if not geo:
+                return
         if geo["w"] != width:
             width = geo["w"]
             lines = render(session, fresh, width, me, geo)
@@ -439,6 +480,8 @@ def run():
                                     continue
                             if kind == "m" and btn == 0 and not xhit:
                                 continue
+                            if row is not None and kind == "M" and btn == 0:
+                                EMPTY_CLICK[0] = 0.0  # clique numa linha de verdade no meio: o duplo clique em area vazia recomeca
                             if row and row[0] == "new" and btn == 0 and (y > 1 or _x >= width - 3):
                                 new_detached(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
                             elif row and row[0] == "pane":
@@ -449,6 +492,14 @@ def run():
                                     tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
                                 else:
                                     tmux("select-window", "-t", wid, ";", "select-pane", "-t", pid)
+                            elif row is None and btn == 0 and kind == "M":
+                                # duplo clique em area vazia (linha em branco ou abaixo da lista): nova aba, pelo processo solto
+                                t = time.time()
+                                if t - EMPTY_CLICK[0] < 0.4:
+                                    EMPTY_CLICK[0] = 0.0
+                                    new_detached(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
+                                else:
+                                    EMPTY_CLICK[0] = t
                         HOVER[0] = None
                         draw()
                         continue
@@ -475,4 +526,4 @@ if __name__ == "__main__":
     if cmd == "new":
         new(*sys.argv[2:3])
     else:
-        {"run": run, "sync": sync, "toggle": toggle, "wake": wake}[cmd]()
+        {"run": run, "sync": sync, "toggle": toggle, "wake": wake, "prune": prune}[cmd]()

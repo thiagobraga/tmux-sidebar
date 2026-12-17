@@ -6,6 +6,7 @@ Uso: python3 -m unittest discover -s tests -v
 import os
 import pty
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -120,29 +121,195 @@ class SidebarRace(unittest.TestCase):
         self.run_creations("new")
 
 
+class MovedToAnotherSession(Base):
+    """A sidebar cuja janela muda de sessao passa a listar as abas da sessao nova (antes ficava congelada)."""
+    windows = 2
+
+    def test_sidebar_follows_its_window_to_another_session(self):
+        srv = self.srv
+        srv.t("new-session", "-d", "-s", "u", "-x", "140", "-y", "40", "sleep 100000")
+        srv.t("select-pane", "-t", "u:1.0", "-T", "aba da u")
+        srv.t("move-window", "-d", "-s", "t:2", "-t", "u:")
+        # o cliente vai para a sessao nova, na janela movida: so assim a sidebar dela fica visivel e desenha
+        srv.t("switch-client", "-t", "u")
+        srv.t("select-window", "-t", "u:2")
+        srv.sb("wake")
+        self.assertEqual(srv.t("display", "-p", "-t", self.sbs[2], "#{session_name}"), "u")
+        self.assertTrue(wait_until(lambda: "aba da u" in srv.capture(self.sbs[2]), timeout=3.0),
+                        f"sidebar da janela movida segue com a lista da sessao antiga:\n{srv.capture(self.sbs[2])}")
+        self.assertNotIn("aba 1", SGR.sub("", srv.capture(self.sbs[2])))
+
+
 class ClickRows(Base):
     """Item 3: o clique age na aba mostrada na tela, nao na lista mais nova que nao foi desenhada.
 
-    Tela congelada de verdade: a sidebar da janela 1 e movida para outra sessao. O `session` dela fica velho,
-    o snapshot nao a encontra (geo vazio) e o draw() renderiza mas nunca escreve outro frame.
+    Tela congelada de verdade: a sidebar da janela 1 esta escondida (o tmux guarda o ultimo frame dela), a lista muda,
+    e a janela 1 volta a ficar visivel com o processo da sidebar parado (SIGSTOP): a tela mostra o frame velho e o
+    clique chega antes de qualquer redesenho. (Antes este teste congelava a tela movendo a sidebar de sessao.)
     """
     windows = 3
+    shim = True
+
+    def listings(self, since):
+        return [c for c in self.srv.calls()[since:] if c[1] == self.sbs[1] and c[2].startswith("list-panes")]
 
     def test_click_acts_on_row_shown_on_screen(self):
         srv = self.srv
         ids = {i: srv.t("display", "-p", "-t", f"t:{i}", "#{window_id}") for i in (1, 2, 3)}
-        srv.t("new-session", "-d", "-s", "u", "-x", "140", "-y", "40", "sleep 100000")
-        srv.t("join-pane", "-d", "-s", self.sbs[1], "-t", "u:1")
-        # nova janela na frente: a lista nova desloca todas as linhas, a tela continua com a antiga
+        pid = int(srv.t("display", "-p", "-t", self.sbs[1], "#{pane_pid}"))
+        n = len(srv.calls())
+        srv.t("select-window", "-t", "t:2")  # a sidebar da janela 1 fica escondida
+        # ela desenha uma vez ao descobrir que ficou escondida (o frame guardado pelo tmux)
+        self.assertTrue(wait_until(lambda: self.listings(n), timeout=2.5), "a sidebar nao notou que ficou escondida")
+        # nova janela na frente: a lista nova desloca todas as linhas, o frame guardado continua o antigo
         srv.t("new-window", "-d", "-b", "-t", "t:1", "sleep 100000")
-        # espera limitada, sem sinal observavel: com o frame congelado nada muda no tmux quando a sidebar
-        # renderiza a lista nova. O loop da sidebar roda a cada 1 s, entao 2,5 s cobrem >= 2 ticks.
-        time.sleep(2.5)
+        # espera limitada, sem sinal observavel quando esta certo: escondida, a sidebar nao lista mais os panes
+        # (so um script antigo, que listava a cada tick, atualizaria as linhas sem redesenhar)
+        n = len(srv.calls())
+        # so aquecimento, nao e assertado: aqui o resultado certo e "nao listou" (isso o HiddenSidebars ja prova); o que
+        # importa e dar tempo de um script antigo, que lista a cada tick, atualizar as linhas. Escrito assim a espera
+        # inteira (2,5 s) so ocorre no script correto; no antigo ela acaba no primeiro tick.
+        wait_until(lambda: self.listings(n), timeout=2.5)
+        os.kill(pid, signal.SIGSTOP)
+        self.addCleanup(os.kill, pid, signal.SIGCONT)
+        srv.t("select-window", "-t", ids[1])  # volta: o tmux mostra o frame velho e o processo nao redesenha
         screen = srv.capture(self.sbs[1]).splitlines()
         self.assertIn("aba 2", SGR.sub("", screen[2]), f"a tela deveria mostrar a lista antiga:\n{screen[:6]}")
-        mouse(srv, self.sbs[1], y=3)  # clica na linha que a tela mostra como "aba 2"
+        send(srv, self.sbs[1], "\x1b[<0;5;3M\x1b[<0;5;3m")  # clica na linha que a tela mostra como "aba 2"
+        os.kill(pid, signal.SIGCONT)
         self.assertTrue(wait_until(lambda: srv.active_window_id() == ids[2], timeout=3.0),
                         f"clique agiu em outra aba: janela ativa {srv.active_window_id()}, esperada {ids[2]} (aba 2)")
+
+
+class NewWhenDisabled(unittest.TestCase):
+    """`new` com a sidebar desligada cria so uma janela normal no diretorio e a seleciona."""
+
+    def test_new_creates_plain_selected_window_in_path(self):
+        srv = Server(hooks=False)
+        self.addCleanup(srv.close)
+        srv.t("set", "-g", "@sidebar-enabled", "off")
+        srv.sb("sync")
+        self.assertEqual(srv.sidebars(), {})
+        path = os.path.realpath(tempfile.mkdtemp(prefix="sbnew-"))
+        self.addCleanup(shutil.rmtree, path, True)
+        srv.sb("new", path)
+        self.assertEqual(srv.t("list-windows", "-t", "t", "-F", "#{window_index}"), "1\n2")
+        self.assertEqual(srv.t("display", "-p", "-t", "t:", "#{window_index}"), "2", "a janela nova nao foi selecionada")
+        self.assertEqual(srv.t("display", "-p", "-t", "t:2", "#{pane_current_path}"), path)
+        self.assertEqual(srv.t("list-panes", "-t", "t:2", "-F", "#{pane_id}").count("%"), 1, "janela nova com mais de um pane")
+        self.assertEqual(srv.script_panes(), set(), "criou sidebar com @sidebar-enabled off")
+
+
+class Prune(unittest.TestCase):
+    """`prune` (hook do resurrect): fecha os panes restaurados que viraram shell com titulo "sidebar" e refaz as sidebars."""
+
+    def test_prune_kills_restored_shell_titled_sidebar_keeps_real_sidebars_then_syncs(self):
+        srv = Server(hooks=False)
+        self.addCleanup(srv.close)
+        srv.add_windows(2)
+        srv.sb("sync")
+        sbs = srv.wait_ready(2)
+        # janela 2 como restaurada: shell com titulo "sidebar" e sem a marca @sidebar
+        fake = srv.t("split-window", "-d", "-h", "-P", "-F", "#{pane_id}", "-t", "t:2", "sleep 100000")
+        srv.t("select-pane", "-t", fake, "-T", "sidebar")
+        # sidebar de verdade ainda sem a marca (meio da criacao): titulo "sidebar", comando de inicio do script
+        young = srv.t("new-window", "-d", "-t", "t:3", "-P", "-F", "#{pane_id}", "sh -c 'sleep 100000 # tmux-sidebar run'")
+        srv.t("select-pane", "-t", young, "-T", "sidebar")
+        srv.t("new-window", "-d", "-t", "t:4", "sleep 100000")  # janela sem sidebar nenhuma
+        srv.sb("prune")
+        panes = srv.t("list-panes", "-a", "-F", "#{pane_id}").split()
+        self.assertNotIn(fake, panes, "o shell restaurado com titulo sidebar nao foi fechado")
+        self.assertIn(young, panes, "prune matou um pane que e sidebar de verdade (so sem a marca ainda)")
+        for i in (1, 2):
+            self.assertIn(sbs[i], panes, f"prune matou a sidebar real da janela {i}")
+        self.assertTrue(wait_until(lambda: set(srv.sidebars()) == {1, 2, 4}, timeout=4.0),
+                        f"prune nao refez as sidebars: {srv.sidebars()}")
+
+
+class ClickBinding(unittest.TestCase):
+    """README: o clique do mouse na sidebar nao pode focar a sidebar (o MouseDown1Pane padrao faz select-pane antes).
+
+    Mouse de verdade: o clique entra pelo pty do cliente e passa pelos binds do tmux (send-keys -H nao passa).
+    O trecho de tmux.conf vem do README (Server(conf=True)).
+    """
+
+    def setUp(self):
+        self.srv = Server(conf=True)
+        self.addCleanup(self.srv.close)
+        srv = self.srv
+        srv.add_windows(3)
+        self.sbs = srv.wait_ready(3)  # as sidebars nascem pelos hooks do README
+        srv.t("select-window", "-t", "t:1")
+        self.log = os.path.join(srv.dir, "selected.log")
+        # cada select-pane grava o pane escolhido (o hook e acrescentado: o do README segue la)
+        srv.t("set-hook", "-ga", "after-select-pane", f'run-shell "echo #{{pane_id}} >> {self.log}"')
+        self.real = {i: [p for p in srv.t("list-panes", "-t", f"t:{i}", "-F", "#{pane_id}").split() if p != self.sbs[i]][0]
+                     for i in (1, 2, 3)}
+
+    def selected(self):
+        try:
+            with open(self.log) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_click_on_tab_selects_it_without_focusing_the_sidebar(self):
+        srv = self.srv
+        self.assertEqual(srv.t("display", "-p", "-t", "t:1", "#{pane_id}"), self.real[1])
+        srv.click(5, 4)  # linha da aba 3 (a 1 e o cabecalho)
+        self.assertTrue(wait_until(lambda: srv.t("display", "-p", "-t", "t:", "#{window_index}") == "3", timeout=4.0),
+                        "o clique nao selecionou a aba 3")
+        # o select-pane do bind padrao roda antes de a sidebar ver o clique: com a aba 3 ativa ele ja estaria no registro
+        self.assertNotIn(self.sbs[1], self.selected(), "a sidebar virou o pane ativo durante o clique")
+
+    def test_middle_click_closes_tab_without_focusing_the_sidebar(self):
+        srv = self.srv
+        srv.click(5, 4, button=1)  # clique do meio na aba 3
+        self.assertTrue(wait_until(lambda: 3 not in srv.sidebars(), timeout=4.0), "o clique do meio nao fechou a aba 3")
+        self.assertNotIn(self.sbs[1], self.selected(), "a sidebar virou o pane ativo durante o clique do meio")
+
+    def test_click_on_real_pane_still_focuses_it_when_the_sidebar_is_active(self):
+        # o formato #{@sidebar} do bind vale para o pane clicado, nao para o ativo
+        srv = self.srv
+        srv.t("set", "-g", "focus-events", "off")  # senao a sidebar devolve o foco sozinha e ela nao fica ativa
+        srv.t("select-pane", "-t", self.sbs[1])
+        self.assertEqual(srv.t("display", "-p", "-t", self.sbs[1], "#{pane_active}"), "1")
+        srv.click(70, 10)
+        self.assertTrue(wait_until(lambda: srv.t("display", "-p", "-t", "t:1", "#{pane_id}") == self.real[1], timeout=3.0),
+                        "o clique no pane real nao o focou (o bind avaliou o pane ativo, nao o clicado)")
+
+
+class WindowHooks(unittest.TestCase):
+    """README: janela criada por break-pane/move-window/link-window tambem ganha sidebar (hook window-linked)."""
+
+    def test_break_pane_window_gets_a_sidebar(self):
+        srv = Server(conf=True)
+        self.addCleanup(srv.close)
+        srv.wait_ready(1)
+        extra = srv.t("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:1", "sleep 100000")
+        srv.t("break-pane", "-d", "-s", extra)
+        self.assertEqual(srv.t("display", "-p", "-t", extra, "#{window_index}"), "2")
+        try:
+            sbs = srv.wait_ready(2)
+        except RuntimeError as e:
+            self.fail(f"janela criada pelo break-pane ficou sem sidebar: {e}")
+        self.assertEqual(set(sbs), {1, 2})
+
+    def test_new_with_the_hooks_live_ends_with_exactly_one_sidebar(self):
+        # M-t: o `new` cria a janela e o window-linked roda o sync enquanto o new() ainda monta a sidebar
+        srv = Server(conf=True)
+        self.addCleanup(srv.close)
+        srv.wait_ready(1)
+        path = tempfile.mkdtemp(prefix="sbnew-")
+        self.addCleanup(shutil.rmtree, path, True)
+        env = dict(srv.env, TMUX_PANE=srv.t("display", "-p", "-t", "t:1", "#{pane_id}"))
+        r = subprocess.run([srv.script, "new", path], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(srv.t("display", "-p", "-t", "t:", "#{window_index}"), "2")
+        time.sleep(1.0)  # espera deliberada: da tempo de o sync do hook (run-shell -b) terminar e criar uma segunda sidebar
+        in_new = [p for p in srv.script_panes() if srv.t("display", "-p", "-t", p, "#{window_index}") == "2"]
+        self.assertEqual(len(in_new), 1, f"janela nova com {len(in_new)} sidebars: {in_new}")
+        self.assertEqual(set(srv.sidebars()), {1, 2})
 
 
 class HoverIdle(Base):
@@ -324,6 +491,56 @@ class NewTabClick(unittest.TestCase):
         self.assertTrue(wait_until(lambda: "×" in srv.capture(sbs[1]), timeout=2.0))
 
 
+class EmptyAreaDoubleClick(unittest.TestCase):
+    """Duplo clique na area vazia da sidebar (linha em branco ou abaixo da lista) abre uma aba, pelo processo solto."""
+
+    def setUp(self):
+        self.srv = Server(hooks=False, shim=True)
+        self.addCleanup(self.srv.close)
+        self.srv.add_windows(2)
+        self.srv.sb("sync")
+        self.sbs = self.srv.wait_ready(2)
+        self.srv.t("select-window", "-t", "t:1")
+
+    def made(self):
+        return [c for c in self.srv.calls() if c[2].startswith("new-window")]
+
+    def test_double_click_on_blank_area_creates_window_single_click_does_not(self):
+        srv = self.srv
+        press = "\x1b[<0;5;{y}M\x1b[<0;5;{y}m"
+        send(srv, self.sbs[1], press.format(y=4))  # linha em branco (so um clique)
+        hover(srv, self.sbs[1], y=2)  # eventos chegam em ordem: com o x do hover o clique de antes ja foi tratado
+        self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
+        self.assertEqual(self.made(), [], "um clique so abriu uma aba")
+        send(srv, self.sbs[1], press.format(y=9) * 2)  # abaixo da lista, dois cliques seguidos
+        self.assertTrue(wait_until(lambda: len(srv.sidebars()) == 3 and srv.t("display", "-p", "-t", "t:3", "#{pane_id}"),
+                                   timeout=4.0), f"o duplo clique nao criou a aba: {srv.sidebars()}")
+        made = self.made()
+        self.assertEqual(len(made), 1, made)
+        loop_pid = srv.t("display", "-p", "-t", self.sbs[1], "#{pane_pid}")
+        self.assertNotEqual(made[0][0], loop_pid, "o new() rodou dentro do processo do laco (bloqueia cliques)")
+
+    def test_blank_then_tab_then_blank_is_not_a_double_click(self):
+        srv = self.srv
+        press = "\x1b[<0;5;{y}M\x1b[<0;5;{y}m"
+        # em branco, linha da aba 1 (ja ativa: nada muda de janela), em branco: tudo bem dentro de 0,4 s
+        send(srv, self.sbs[1], press.format(y=4) + press.format(y=2) + press.format(y=4))
+        hover(srv, self.sbs[1], y=2)  # eventos chegam em ordem: com o x do hover os cliques de antes ja foram tratados
+        self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
+        time.sleep(1.0)  # espera deliberada: o `new` sai num processo solto, entao a janela errada demora a aparecer
+        self.assertEqual(self.made(), [], "um clique numa aba no meio nao quebrou o duplo clique")
+
+    def test_two_slow_clicks_do_not_count_as_double(self):
+        srv = self.srv
+        press = "\x1b[<0;5;4M\x1b[<0;5;4m"
+        send(srv, self.sbs[1], press)
+        time.sleep(0.6)  # espera deliberada: a janela do duplo clique e 0,4 s
+        send(srv, self.sbs[1], press)
+        hover(srv, self.sbs[1], y=2)
+        self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
+        self.assertEqual(self.made(), [], "dois cliques lentos abriram uma aba")
+
+
 class HiddenSidebars(unittest.TestCase):
     """Item 4: sidebar escondida nao roda list-panes a toa; `wake` so acorda as visiveis."""
 
@@ -440,6 +657,72 @@ class ReattachHook(unittest.TestCase):
         srv.attach()
         self.assertTrue(wait_until(lambda: "mudou sem cliente" in srv.capture(sbs[1]), timeout=1.5),
                         "reanexar nao acordou a sidebar (hook client-attached)")
+
+
+class SyncLock(unittest.TestCase):
+    """O lock do sync fica em $XDG_RUNTIME_DIR (ou na pasta temporaria), sem seguir link simbolico nem truncar."""
+
+    def setUp(self):
+        self.srv = Server(hooks=False)
+        self.addCleanup(self.srv.close)
+        self.dir = tempfile.mkdtemp(prefix="sblock-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.name = f"tmux-sidebar-{os.getuid()}.lock"
+
+    def sync(self, **env):
+        e = {k: v for k, v in self.srv.env.items() if k not in ("XDG_RUNTIME_DIR", "TMPDIR")}
+        e.update(env)
+        r = subprocess.run([self.srv.script, "sync"], env=e, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_lock_lives_in_xdg_runtime_dir_private_and_is_not_truncated(self):
+        lock = os.path.join(self.dir, self.name)
+        with open(lock, "w") as f:
+            f.write("conteudo")
+        self.sync(XDG_RUNTIME_DIR=self.dir)
+        self.assertEqual(open(lock).read(), "conteudo", "o sync truncou o arquivo do lock")
+        os.unlink(lock)
+        self.sync(XDG_RUNTIME_DIR=self.dir)
+        self.assertEqual(os.stat(lock).st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.srv.sidebars()), 1, "o sync nao criou a sidebar")
+
+    def test_planted_symlink_at_the_fallback_path_is_not_followed(self):
+        # guarda, nao discrimina contra o HEAD: o codigo antigo ignorava TMPDIR (lock fixo em /tmp), entao a armadilha
+        # plantada aqui nunca o atingia. A prova de que o teste pega o bug e a mutacao (O_TRUNC sem O_NOFOLLOW falha).
+        victim = os.path.join(self.dir, "vitima")
+        with open(victim, "w") as f:
+            f.write("importante")
+        os.symlink(victim, os.path.join(self.dir, self.name))
+        self.sync(TMPDIR=self.dir)  # sem XDG_RUNTIME_DIR: cai na pasta temporaria
+        self.assertEqual(open(victim).read(), "importante", "o sync truncou o alvo do link simbolico")
+        self.assertEqual(len(self.srv.sidebars()), 1, "sem o lock o sync tem que seguir funcionando")
+
+
+class RuntimeDir(unittest.TestCase):
+    """XDG_RUNTIME_DIR so vale se a pasta existe: senao lock e log cairiam num caminho invalido e falhariam calados."""
+
+    def test_missing_xdg_runtime_dir_falls_back_to_tempdir(self):
+        srv = Server(hooks=False)
+        self.addCleanup(srv.close)
+        tmp = tempfile.mkdtemp(prefix="sbrt-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = {k: v for k, v in srv.env.items() if k != "XDG_RUNTIME_DIR"}
+        env.update(XDG_RUNTIME_DIR=os.path.join(tmp, "nao-existe"), TMPDIR=tmp)
+        r = subprocess.run([srv.script, "sync"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(tmp, f"tmux-sidebar-{os.getuid()}.lock")),
+                        f"o lock nao foi para a pasta temporaria: {os.listdir(tmp)}")
+
+    def test_runtime_path_unit(self):
+        mod = load_script()
+        d = tempfile.mkdtemp(prefix="sbrt-")
+        self.addCleanup(shutil.rmtree, d, True)
+        old = os.environ.get("XDG_RUNTIME_DIR")
+        self.addCleanup(lambda: os.environ.pop("XDG_RUNTIME_DIR", None) if old is None else os.environ.update(XDG_RUNTIME_DIR=old))
+        os.environ["XDG_RUNTIME_DIR"] = d
+        self.assertEqual(mod.runtime_path("x"), os.path.join(d, "x"))
+        os.environ["XDG_RUNTIME_DIR"] = os.path.join(d, "nao-existe")
+        self.assertEqual(mod.runtime_path("x"), os.path.join(tempfile.gettempdir(), "x"))
 
 
 class LogFile(unittest.TestCase):
