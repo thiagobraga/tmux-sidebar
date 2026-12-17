@@ -6,11 +6,14 @@ Uso:
   tmux-sidebar sync         garante uma sidebar em toda janela (ou remove todas se desligada)
   tmux-sidebar toggle       liga/desliga em todas as janelas
   tmux-sidebar new [dir]    nova janela ja com sidebar (sem redimensionar o shell)
+  tmux-sidebar wake         acorda (redesenha) so as sidebars visiveis; para os hooks do tmux
+  tmux-sidebar prune        fecha panes restaurados pelo resurrect que viraram shell com titulo "sidebar" e roda o sync
 
 Opcoes do tmux (set -g):
   @sidebar-side   left | right   (padrao left)
   @sidebar-width  colunas        (padrao 26)
 """
+import errno
 import fcntl
 import os
 import re
@@ -20,12 +23,18 @@ import subprocess
 import sys
 import termios
 import time
+import tempfile
+import traceback
 import tty
 import unicodedata
 
 SEP = "\x1f"
 EMPTY_SINCE = {}
 HOVER = [None]  # indice da linha sob o mouse (mostra o "x" de fechar)
+CHILDREN = []  # processos `new` soltos pelo clique em "+ nova aba"
+HIDDEN_PROBE = 5.0  # segundos entre as sondas de visibilidade de uma sidebar escondida (sem hooks `wake`)
+LOG_MAX = 256 * 1024
+EMPTY_CLICK = [0.0]  # instante do ultimo clique em area vazia (duplo clique abre aba)
 
 
 def tmux(*args):
@@ -40,19 +49,41 @@ def opt(name, default):
 
 # ---------------------------------------------------------------- sync/toggle
 
+def is_sidebar(flag, start):
+    # mesmo criterio no sync e no snapshot: marca @sidebar OU comando de inicio (a marca so entra depois da criacao do pane)
+    return flag == "1" or "tmux-sidebar run" in start
+
+
 def sidebar_panes():
     out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{window_id}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
     res = []
     for line in out.splitlines():
         pid, wid, flag, start = (line.split(SEP) + ["", "", "", ""])[:4]
-        if flag == "1" or "tmux-sidebar run" in start:
+        if is_sidebar(flag, start):
             res.append((pid, wid))
     return res
 
 
-def sync():
-    lock = open(f"/tmp/tmux-sidebar-{os.getuid()}.lock", "w")
+def runtime_path(name):
+    # $XDG_RUNTIME_DIR (privada do usuario) primeiro, se a pasta existir; sem ela, a pasta temporaria
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(base if base and os.path.isdir(base) else tempfile.gettempdir(), name)
+
+
+def lock_sync():
+    # O_NOFOLLOW e sem truncar: link simbolico plantado no lugar do lock nao e seguido nem apaga o alvo.
+    # Se nao der para abrir, o sync segue sem lock (sidebar repetida por corrida o proximo sync fecha)
+    try:
+        fd = os.open(runtime_path(f"tmux-sidebar-{os.getuid()}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return None
+    lock = os.fdopen(fd, "r+")  # o lock vale enquanto o objeto viver (ate o fim do sync)
     fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def sync():
+    lock = lock_sync()
     enabled = opt("@sidebar-enabled", "on") == "on"
     have = {}
     for pid, wid in sidebar_panes():
@@ -80,6 +111,16 @@ def sync():
             tmux("select-pane", "-t", pid, "-T", "sidebar")
 
 
+def prune():
+    # panes restaurados pelo resurrect: titulo "sidebar" mas sem ser sidebar de verdade (viraram shell); a sidebar real fica
+    out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{pane_title}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
+    for line in out.splitlines():
+        pid, title, flag, start = (line.split(SEP) + ["", "", "", ""])[:4]
+        if title == "sidebar" and not is_sidebar(flag, start):
+            tmux("kill-pane", "-t", pid)
+    sync()
+
+
 def new(path=None):
     # a sidebar nasce primeiro e o shell nasce ja na largura final: nada e redimensionado
     side = opt("@sidebar-side", "left")
@@ -87,7 +128,12 @@ def new(path=None):
     path = path or tmux("display", "-p", "#{pane_current_path}")
     me = os.path.realpath(sys.argv[0])
     target = os.environ.get("TMUX_PANE", "")
-    out = tmux("new-window", "-d", *(["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []), "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
+    where = ["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []
+    if opt("@sidebar-enabled", "on") != "on":
+        # sidebar desligada: janela normal no diretorio, ja selecionada
+        tmux("new-window", *where, "-c", path)
+        return
+    out = tmux("new-window", "-d", *where, "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
                "-c", path, f"exec {me} run")
     sb, ww, wid = out.split(SEP)
     tmux("set", "-p", "-t", sb, "@sidebar", "1")
@@ -103,6 +149,37 @@ def new(path=None):
         time.sleep(0.01)
     # so mostra a janela depois de pronta (sidebar + shell no lugar): sem frame intermediario
     tmux("select-window", "-t", wid)
+
+
+def reap_children():
+    CHILDREN[:] = [c for c in CHILDREN if c.poll() is None]  # colhe os que ja terminaram (sem zumbis)
+
+
+def new_detached(path):
+    # o new() espera ate 0,6 s pela sidebar nova: roda em processo proprio para nao travar os cliques do laco
+    # (o ambiente segue junto: TMUX_PANE faz o new() criar a janela na mesma sessao)
+    reap_children()
+    CHILDREN.append(subprocess.Popen([os.path.realpath(sys.argv[0]), "new", path], start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+
+def is_visible(active, attached):
+    # visivel = janela ativa da sessao E sessao com cliente anexado (o window_active de sessao detached continua 1)
+    return active == "1" and attached.isdigit() and int(attached) > 0
+
+
+def wake():
+    # SIGWINCH so nas sidebars visiveis: as escondidas conferem a propria visibilidade sozinhas
+    out = tmux("list-panes", "-a", "-F", f"#{{pane_pid}}{SEP}#{{window_active}}{SEP}#{{session_attached}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
+    for line in out.splitlines():
+        pid, active, attached, flag, start = (line.split(SEP) + ["", "", "", "", ""])[:5]
+        if is_visible(active, attached) and is_sidebar(flag, start):
+            try:
+                os.kill(int(pid), signal.SIGWINCH)
+            except (ValueError, OSError):
+                pass
+
+
 def toggle():
     now = opt("@sidebar-enabled", "on")
     tmux("set", "-g", "@sidebar-enabled", "off" if now == "on" else "on")
@@ -150,21 +227,24 @@ def snapshot(session, me=None, geo=None):
         "#{window_id}", "#{window_index}", "#{window_active}", "#{window_bell_flag}",
         "#{window_activity_flag}", "#{pane_id}", "#{pane_active}", "#{pane_title}",
         "#{pane_current_command}", "#{@sidebar}", "#{pane_current_path}", "#{host}",
-        "#{pane_width}", "#{pane_height}", "#{@sidebar-width}",
+        "#{pane_width}", "#{pane_height}", "#{@sidebar-width}", "#{pane_start_command}",
+        "#{session_attached}", "#{window_width}",
     ])
     wins = {}
     order = []
     for line in tmux("list-panes", "-s", "-t", session, "-F", fmt).splitlines():
         f = line.split(SEP)
-        if len(f) < 15:
+        if len(f) < 18:
             continue
-        wid, idx, wact, bell, act, pid, pact, title, cmd, sb, path, host, pw, ph, want = f[:15]
+        wid, idx, wact, bell, act, pid, pact, title, cmd, sb, path, host, pw, ph, want, start, attached, ww = f[:18]
         if pid == me and geo is not None:
-            geo.update(w=int(pw), h=int(ph), want=want or "26", visible=wact == "1")
+            geo.update(w=int(pw), h=int(ph), want=want or "26", visible=is_visible(wact, attached), ww=ww)
         if wid not in wins:
-            wins[wid] = dict(id=wid, idx=idx, active=wact == "1", bell=bell == "1", panes=[], sidebars=0)
+            wins[wid] = dict(id=wid, idx=idx, active=wact == "1", bell=bell == "1", panes=[], sidebars=0, own=False)
             order.append(wid)
-        if sb == "1":
+        if pid == me:
+            wins[wid]["own"] = True
+        if is_sidebar(sb, start):
             wins[wid]["sidebars"] += 1
             continue
         wins[wid]["panes"].append(dict(id=pid, active=pact == "1", title=title, cmd=cmd, path=path, host=host))
@@ -192,19 +272,21 @@ def render(session, rows_out, width, me=None, geo=None):
     rows_out.append(("new", None))
     for w in wins:
         n = len(w["panes"])
+        # cada sidebar destaca a PROPRIA janela: ela so aparece com a janela ativa, entao o frame guardado enquanto escondida continua certo
+        here = w["own"] if me else w["active"]
         for i, p in enumerate(w["panes"]):
             icon, agent = agent_icon(p["cmd"], p["title"])
             title = clean_title(p["title"], p["cmd"])
             if title in (p["host"], p["cmd"], "zsh", "bash"):
                 title = os.path.basename(p["path"].rstrip("/")) or "/"
             braille = bool(re.match(r"^[⠀-⣿]", p["title"] or ""))
-            color = green if braille else (orange if (w["bell"] and not w["active"]) else "")
+            color = green if braille else (orange if (w["bell"] and not here) else "")
             if n == 1:
                 num, conn = w["idx"], " "
             else:
                 num = w["idx"] if i == 0 else " "
                 conn = "┌" if i == 0 else ("└" if i == n - 1 else "├")
-            sel = w["active"] and p["active"]
+            sel = here and p["active"]
             hov = HOVER[0] == len(lines)
             red = "\x1b[31m"
             if sel:
@@ -227,6 +309,55 @@ def render(session, rows_out, width, me=None, geo=None):
     return lines
 
 
+MOUSE_RE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+# prefixo de sequencia ainda incompleta (a leitura do terminal pode parti-la no meio)
+PARTIAL_RE = re.compile(r"\x1b(\[(<\d*(;\d*(;\d*)?)?)?)?\Z")
+
+
+def parse_input(buf):
+    """Entrada do terminal -> (eventos, resto). O resto e um prefixo incompleto, guardado para a proxima leitura."""
+    events = []
+    while buf:
+        m = MOUSE_RE.match(buf)
+        if m:
+            events.append(("mouse", int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)))
+            buf = buf[m.end():]
+        elif buf.startswith("\x1b[I"):
+            events.append(("focus", True))
+            buf = buf[3:]
+        elif buf.startswith("\x1b[O"):
+            events.append(("focus", False))
+            buf = buf[3:]
+        elif PARTIAL_RE.match(buf) and len(buf) <= 32:
+            break
+        else:
+            buf = buf[1:]
+    return events, buf
+
+
+LAST_ERROR = [None]
+
+
+def log_error():
+    # traceback no log ($XDG_RUNTIME_DIR/tmux-sidebar.log); o mesmo erro repetido por volta nao enche o arquivo
+    tb = traceback.format_exc()
+    if tb == LAST_ERROR[0]:
+        return
+    LAST_ERROR[0] = tb
+    path = runtime_path("tmux-sidebar.log")
+    try:
+        # O_NOFOLLOW: link simbolico plantado no lugar do log nao e seguido; qualquer falha so desiste de logar
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_size > LOG_MAX:
+                os.ftruncate(fd, 0)  # limite simples: passou de 256 KB, recomeca
+            os.write(fd, f"{time.strftime('%F %T')} pane {os.environ.get('TMUX_PANE', '')}\n{tb}\n".encode("utf-8", "replace"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def run():
     me = os.environ.get("TMUX_PANE", "")
     session = tmux("display", "-p", "-t", me, "#{session_id}")
@@ -238,27 +369,45 @@ def run():
     rows = []
     last = None
     width = 26
+    hidden = False  # a janela estava escondida no ultimo desenho
+    probe_at = 0.0  # proxima sonda de visibilidade (so escondida)
+    asked = None  # (largura pedida, largura da janela, largura do pane) do ultimo resize-pane
+    last_mouse = time.time()
     # SIGWINCH (do tmux ou de um hook) acorda o select via pipe: redesenho imediato, sem polling rapido
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
     signal.set_wakeup_fd(wake_w)
     signal.signal(signal.SIGWINCH, lambda *_: None)
-    def draw(force=False):
-        nonlocal last, width
+    def draw():
+        nonlocal last, width, hidden, probe_at, asked, session
         geo = {}
+        # `rows` so troca depois dos retornos antecipados (largura errada, sem geo): clique/hover usam as linhas do ultimo frame calculado para a tela
+        fresh = []
         # uma unica chamada ao tmux por redesenho
-        lines = render(session, rows, width, me, geo)
+        lines = render(session, fresh, width, me, geo)
         if not geo:
-            return
+            # a janela da sidebar pode ter mudado de sessao (move-window, join-pane): acha a sessao atual dela e desenha essa
+            now = tmux("display", "-p", "-t", me, "#{session_id}")
+            if not now or now == session:
+                return
+            session = now
+            lines = render(session, fresh, width, me, geo)
+            if not geo:
+                return
         if geo["w"] != width:
             width = geo["w"]
-            lines = render(session, rows, width, me, geo)
-        if str(width) != geo["want"] and geo["visible"]:
+            lines = render(session, fresh, width, me, geo)
+        if str(width) != geo["want"] and geo["visible"] and asked != (geo["want"], geo["ww"], width):
+            # pede a largura, mas segue desenhando na atual: em janela estreita o tmux pode nao alcancar @sidebar-width
+            # (so repete o pedido se a largura pedida, a da janela ou a do pane mudou: nao insiste a cada desenho)
+            asked = (geo["want"], geo["ww"], width)
             tmux("resize-pane", "-t", me, "-x", geo["want"])
-            return
-        if not geo["visible"] and not force:
-            return
+        hidden = not geo["visible"]
+        if hidden:
+            probe_at = time.time() + HIDDEN_PROBE
+        # desenha mesmo escondida: o frame guardado pelo tmux fica sempre atual
+        rows[:] = fresh
         h = geo["h"]
         frame = "\x1b[H" + "".join(f"{ln}\x1b[K\r\n" for ln in lines[:h - 1]) + "\x1b[J"
         if frame != last:
@@ -269,79 +418,112 @@ def run():
         # devolve o foco para o painel real da janela
         tmux("select-pane", "-t", me, "-l")
     try:
-        draw(True)
+        draw()
         tmux("set", "-p", "-t", me, "@sidebar-ready", "1")
         buf = ""
         while True:
-            r, _, _ = select.select([fd, wake_r], [], [], 1.0)
-            if wake_r in r:
-                try:
-                    os.read(wake_r, 4096)
-                except BlockingIOError:
-                    pass
-                draw()
-            if not r:
-                draw()
-                continue
-            if fd not in r:
-                continue
-            buf += os.read(fd, 4096).decode("utf-8", "ignore")
-            while buf:
-                m = re.match(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", buf)
-                if m:
-                    btn, _x, y, kind = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
-                    buf = buf[m.end():]
-                    if btn >= 32 and btn not in (64, 65):
-                        # movimento do mouse: so redesenha quando muda a linha sob o cursor
-                        row = rows[y - 1] if 0 < y <= len(rows) else None
-                        hv = y - 1 if row and row[0] == "pane" else None
-                        if hv != HOVER[0]:
-                            HOVER[0] = hv
-                            draw(True)
-                        continue
-                    if btn in (64, 65) and kind == "M":
-                        tmux("select-window", "-t", ":+" if btn == 65 else ":-", ";",
-                             "select-pane", "-t", me, "-l")
-                    elif (kind == "M" and btn == 0) or (kind == "m" and btn in (0, 1)):
-                        row = rows[y - 1] if 0 < y <= len(rows) else None
-                        xhit = bool(row and row[0] == "pane" and _x >= width - 3 and HOVER[0] == y - 1)
-                        if btn == 0 and xhit != (kind == "m"):
-                            # clique no x: ignora o apertar, age no soltar
-                            if kind == "M":
-                                draw(True)
-                                continue
-                        if kind == "m" and btn == 0 and not xhit:
+            # erro numa volta do laco vai para o log e a sidebar segue viva (o pane nasce com exec: se o processo morre, a sidebar some)
+            try:
+                r, _, _ = select.select([fd, wake_r], [], [], 1.0)
+                reap_children()
+                # o tmux nao avisa quando o mouse sai da sidebar: sem evento por ~2 s, some o x do hover
+                if HOVER[0] is not None and fd not in r and time.time() - last_mouse > 2:
+                    HOVER[0] = None
+                if wake_r in r:
+                    try:
+                        os.read(wake_r, 4096)
+                    except BlockingIOError:
+                        pass
+                    draw()
+                if not r:
+                    # escondida: sem list-panes; de tempos em tempos (os hooks `wake` sao o caminho normal) so confere
+                    # se a janela voltou a ficar ativa e a sessao a ter cliente
+                    if hidden:
+                        if time.time() < probe_at:
                             continue
-                        if row and row[0] == "new" and btn == 0 and (y > 1 or _x >= width - 3):
-                            new(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
-                        elif row and row[0] == "pane":
-                            wid, pid, npanes = row[1]
-                            if btn == 1 or xhit:
-                                # age no SOLTAR do botao: fechar no apertar troca o foco antes do release e o terminal cola a selecao
-                                # ultimo painel real: fecha a janela de uma vez (senao sobra so a sidebar)
-                                tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
-                            else:
-                                tmux("select-window", "-t", wid, ";", "select-pane", "-t", pid)
-                    draw(True)
+                        probe_at = time.time() + HIDDEN_PROBE
+                        active, _, attached = tmux("display", "-p", "-t", me, "#{window_active} #{session_attached}").partition(" ")
+                        if not is_visible(active, attached):
+                            continue
+                    draw()
                     continue
-                if buf.startswith("\x1b[I"):
-                    buf = buf[3:]
-                    bounce()
-                    draw(True)
+                if fd not in r:
                     continue
-                if buf.startswith("\x1b[O"):
-                    buf = buf[3:]
-                    continue
-                buf = buf[1:] if not buf.startswith("\x1b") or len(buf) > 8 else ""
-                if buf == "":
-                    break
+                data = os.read(fd, 4096)
+                if not data:
+                    break  # EOF: o terminal sumiu
+                buf += data.decode("utf-8", "ignore")
+                events, buf = parse_input(buf)
+                for ev in events:
+                    if ev[0] == "mouse":
+                        _, btn, _x, y, kind = ev
+                        last_mouse = time.time()
+                        if btn >= 32 and btn not in (64, 65):
+                            # movimento do mouse: so redesenha quando muda a linha sob o cursor
+                            row = rows[y - 1] if 0 < y <= len(rows) else None
+                            hv = y - 1 if row and row[0] == "pane" else None
+                            if hv != HOVER[0]:
+                                HOVER[0] = hv
+                                draw()
+                            continue
+                        if btn in (64, 65) and kind == "M":
+                            # so troca de janela (na sessao da sidebar); o foco so volta ao painel real se a propria sidebar estava ativa
+                            tmux("select-window", "-t", f"{session}:{'+' if btn == 65 else '-'}", ";",
+                                 "if-shell", "-F", "-t", me, "#{pane_active}", f"select-pane -t {me} -l")
+                        elif (kind == "M" and btn == 0) or (kind == "m" and btn in (0, 1)):
+                            row = rows[y - 1] if 0 < y <= len(rows) else None
+                            xhit = bool(row and row[0] == "pane" and _x >= width - 3 and HOVER[0] == y - 1)
+                            if btn == 0 and xhit != (kind == "m"):
+                                # clique no x: ignora o apertar, age no soltar
+                                if kind == "M":
+                                    draw()
+                                    continue
+                            if kind == "m" and btn == 0 and not xhit:
+                                continue
+                            if row is not None and kind == "M" and btn == 0:
+                                EMPTY_CLICK[0] = 0.0  # clique numa linha de verdade no meio: o duplo clique em area vazia recomeca
+                            if row and row[0] == "new" and btn == 0 and (y > 1 or _x >= width - 3):
+                                new_detached(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
+                            elif row and row[0] == "pane":
+                                wid, pid, npanes = row[1]
+                                if btn == 1 or xhit:
+                                    # age no SOLTAR do botao: fechar no apertar troca o foco antes do release e o terminal cola a selecao
+                                    # ultimo painel real: fecha a janela de uma vez (senao sobra so a sidebar)
+                                    tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
+                                else:
+                                    tmux("select-window", "-t", wid, ";", "select-pane", "-t", pid)
+                            elif row is None and btn == 0 and kind == "M":
+                                # duplo clique em area vazia (linha em branco ou abaixo da lista): nova aba, pelo processo solto
+                                t = time.time()
+                                if t - EMPTY_CLICK[0] < 0.4:
+                                    EMPTY_CLICK[0] = 0.0
+                                    new_detached(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
+                                else:
+                                    EMPTY_CLICK[0] = t
+                        HOVER[0] = None
+                        draw()
+                        continue
+                    if ev[1]:
+                        bounce()
+                        draw()
+            except OSError as e:
+                if e.errno in (errno.EBADF, errno.EIO):
+                    break  # tty sumiu: sair em vez de girar no tratamento de erro
+                log_error()
+                time.sleep(1)
+            except Exception:
+                log_error()
+                time.sleep(1)
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
-        sys.stdout.flush()
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
+        except (termios.error, OSError):
+            pass  # tty ja foi embora: nada a restaurar
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd == "new":
         new(*sys.argv[2:3])
     else:
-        {"run": run, "sync": sync, "toggle": toggle}[cmd]()
+        {"run": run, "sync": sync, "toggle": toggle, "wake": wake, "prune": prune}[cmd]()
