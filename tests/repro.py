@@ -91,8 +91,9 @@ def main():
     bug = False
 
     print(f"script: {script}")
-    for hooks in (False, True):
-        label = "com os hooks de SIGWINCH do tmux.conf" if hooks else "sem hooks (so o timeout de 1 s)"
+    for hooks in (False, True, "wake"):
+        label = {False: "sem hooks (so o timeout de 1 s)", True: "com os hooks de SIGWINCH do tmux.conf (pkill)",
+                 "wake": "com os hooks `tmux-sidebar wake`"}[hooks]
         res = repro_stale(script, a.windows, a.trials, hooks)
         bad = [r for r in res if r["wrong"]]
         ms = [r["ms"] for r in bad if r["ms"] is not None]
