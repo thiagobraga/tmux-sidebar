@@ -15,6 +15,7 @@ from sidebar.render import HOVER, render
 
 
 HIDDEN_PROBE = 5.0  # seconds between the visibility probes of a hidden sidebar (without `wake` hooks)
+WHEEL_GAP = 0.15  # minimum seconds between two wheel tab switches (a touchpad sends several events per gesture)
 LOG_MAX = 256 * 1024
 EMPTY_CLICK = [0.0]  # time of the last click on an empty area (double click opens a tab)
 MOUSE_RE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
@@ -79,6 +80,7 @@ def run():
     probe_at = 0.0  # next visibility probe (only when hidden)
     asked = None  # (requested width, window width, pane width) of the last resize-pane
     last_mouse = time.time()
+    last_wheel = 0.0
     # SIGWINCH (from tmux or from a hook) wakes the select through a pipe: immediate redraw, without fast polling
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
@@ -173,6 +175,9 @@ def run():
                                 draw()
                             continue
                         if btn in (64, 65) and kind == "M":
+                            if time.time() - last_wheel < WHEEL_GAP:
+                                continue
+                            last_wheel = time.time()
                             # only switches window (in the sidebar's session); the focus only goes back to the real pane if the sidebar itself was active
                             tmux("select-window", "-t", f"{session}:{'+' if btn == 65 else '-'}", ";",
                                  "if-shell", "-F", "-t", me, "#{pane_active}", f"select-pane -t {me} -l")
