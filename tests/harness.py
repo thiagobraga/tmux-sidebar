@@ -10,6 +10,7 @@ import pty
 import re
 import shutil
 import struct
+import sys
 import subprocess
 import tempfile
 import termios
@@ -37,6 +38,9 @@ class Server:
         self.script = os.path.join(self.dir, "tmux-sidebar")
         shutil.copy(script, self.script)
         os.chmod(self.script, 0o755)
+        pkg = os.path.join(os.path.dirname(script), "sidebar")
+        if os.path.isdir(pkg):
+            shutil.copytree(pkg, os.path.join(self.dir, "sidebar"), ignore=shutil.ignore_patterns("__pycache__"))
         # o script chama "tmux" sem -S: o TMUX do ambiente aponta para este servidor
         self.env = {k: v for k, v in os.environ.items() if k != "TMUX_PANE"}
         self.env["TMUX"] = f"{self.sock},0,0"
@@ -203,6 +207,7 @@ class Server:
     def load_module(self):
         """Carrega a copia do script como modulo; os tmux() dele caem neste servidor."""
         self.use_in_process()
+        forget_package()
         loader = SourceFileLoader("sidebar_under_test", self.script)
         spec = importlib.util.spec_from_loader("sidebar_under_test", loader)
         mod = importlib.util.module_from_spec(spec)
@@ -222,8 +227,15 @@ class Server:
             self._saved = None
 
 
+def forget_package():
+    """Cada carga do script comeca do zero: o pacote `sidebar` em cache traria o estado (HOVER, EMPTY_SINCE) da carga anterior."""
+    for name in [n for n in sys.modules if n == "sidebar" or n.startswith("sidebar.")]:
+        del sys.modules[name]
+
+
 def load_script(script=SCRIPT):
     """Carrega o script como modulo (sem tmux): para testar funcoes puras."""
+    forget_package()
     loader = SourceFileLoader("sidebar_pure", script)
     spec = importlib.util.spec_from_loader("sidebar_pure", loader)
     mod = importlib.util.module_from_spec(spec)

@@ -404,6 +404,79 @@ class WheelSwitch(unittest.TestCase):
                         "o foco nao voltou ao pane real da janela 1")
 
 
+class NavKeys(unittest.TestCase):
+    """Alt+Up / Alt+Down: anda pelos panes da janela e, no fim deles, pela proxima aba."""
+
+    def setUp(self):
+        self.srv = Server(hooks=False, attached=False)
+        self.addCleanup(self.srv.close)
+        srv = self.srv
+        srv.t("new-window", "-d", "-t", "t:2", "sleep 100000")
+        srv.t("new-window", "-d", "-t", "t:3", "sleep 100000")
+        srv.t("split-window", "-d", "-h", "-t", "t:1", "sleep 100000")  # aba 1: dois panes reais
+        srv.sb("sync")
+        self.sbs = srv.wait_ready(3)
+        self.reals = {}
+        for i in (1, 2, 3):
+            out = srv.t("list-panes", "-t", f"t:{i}", "-F", f"#{{pane_id}}{SEP_}#{{@sidebar}}").splitlines()
+            self.reals[i] = [l.split(SEP_)[0] for l in out if l.endswith(SEP_)]
+        self.assertEqual([len(self.reals[i]) for i in (1, 2, 3)], [2, 1, 1], self.reals)
+
+    def go(self, window, pane):
+        self.srv.t("select-window", "-t", f"t:{window}")
+        self.srv.t("select-pane", "-t", self.reals[window][pane])
+
+    def where(self):
+        out = self.srv.t("display", "-p", "-t", "t:", f"#{{window_index}}{SEP_}#{{pane_id}}").split(SEP_)
+        return int(out[0]), out[1]
+
+    def nav(self, direction):
+        self.srv.sb("nav", direction)
+
+    def test_down_goes_to_next_pane_of_the_window(self):
+        self.go(1, 0)
+        self.nav("next")
+        self.assertEqual(self.where(), (1, self.reals[1][1]))
+
+    def test_down_on_last_pane_goes_to_first_pane_of_next_tab(self):
+        self.go(1, 1)
+        self.nav("next")
+        self.assertEqual(self.where(), (2, self.reals[2][0]))
+
+    def test_down_on_last_tab_wraps_to_first_pane_of_first_tab(self):
+        self.go(3, 0)
+        self.nav("next")
+        self.assertEqual(self.where(), (1, self.reals[1][0]))
+
+    def test_up_goes_to_previous_pane_of_the_window(self):
+        self.go(1, 1)
+        self.nav("prev")
+        self.assertEqual(self.where(), (1, self.reals[1][0]))
+
+    def test_up_on_first_pane_goes_to_last_pane_of_previous_tab(self):
+        self.go(2, 0)
+        self.nav("prev")
+        self.assertEqual(self.where(), (1, self.reals[1][1]))
+
+    def test_up_on_first_tab_wraps_to_last_pane_of_last_tab(self):
+        self.go(1, 0)
+        self.nav("prev")
+        self.assertEqual(self.where(), (3, self.reals[3][0]))
+
+    def test_never_focuses_a_sidebar(self):
+        self.go(1, 0)
+        for direction in ("next",) * 6 + ("prev",) * 6:
+            self.nav(direction)
+            self.assertNotIn(self.where()[1], self.sbs.values())
+
+    def test_readme_binds_alt_up_and_alt_down(self):
+        srv = Server(conf=True, attached=False)
+        self.addCleanup(srv.close)
+        keys = srv.t("list-keys", "-T", "root")
+        self.assertRegex(keys, r"M-Down\s.*tmux-sidebar nav next")
+        self.assertRegex(keys, r"M-Up\s.*tmux-sidebar nav prev")
+
+
 class NarrowWindow(Base):
     """Item 7: se o tmux nao alcanca @sidebar-width (janela estreita) a sidebar continua desenhando."""
     windows = 1
