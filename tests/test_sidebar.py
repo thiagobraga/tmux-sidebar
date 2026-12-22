@@ -469,12 +469,20 @@ class NavKeys(unittest.TestCase):
             self.nav(direction)
             self.assertNotIn(self.where()[1], self.sbs.values())
 
+    def test_moves_the_session_of_the_given_pane_not_the_most_recent_one(self):
+        # o run-shell de um bind nao tem TMUX_PANE: sem o pane o tmux escolhe a sessao mais recente
+        srv = self.srv
+        self.go(1, 0)
+        srv.t("new-session", "-d", "-s", "zz", "sleep 100000")
+        srv.sb("nav", "next", self.reals[1][0])
+        self.assertEqual(self.where(), (1, self.reals[1][1]))
+
     def test_readme_binds_alt_up_and_alt_down(self):
         srv = Server(conf=True, attached=False)
         self.addCleanup(srv.close)
         keys = srv.t("list-keys", "-T", "root")
-        self.assertRegex(keys, r"M-Down\s.*tmux-sidebar nav next")
-        self.assertRegex(keys, r"M-Up\s.*tmux-sidebar nav prev")
+        self.assertRegex(keys, r"M-Down\s.*tmux-sidebar nav next #\{pane_id\}")
+        self.assertRegex(keys, r"M-Up\s.*tmux-sidebar nav prev #\{pane_id\}")
 
 
 class NarrowWindow(Base):

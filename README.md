@@ -35,8 +35,8 @@ bind -n MouseDown1Pane if -F '#{@sidebar}' 'send -M' 'select-pane -t= ; send -M'
 bind -n MouseDown2Pane if -F '#{||:#{@sidebar},#{||:#{pane_in_mode},#{mouse_any_flag}}}' 'send -M' 'paste-buffer -p'
 bind -n M-b run-shell "~/.local/bin/tmux-sidebar toggle"
 bind -n M-t run-shell "~/.local/bin/tmux-sidebar new #{q:pane_current_path}"
-bind -n M-Down run-shell "~/.local/bin/tmux-sidebar nav next"
-bind -n M-Up run-shell "~/.local/bin/tmux-sidebar nav prev"
+bind -n M-Down run-shell "~/.local/bin/tmux-sidebar nav next #{pane_id}"
+bind -n M-Up run-shell "~/.local/bin/tmux-sidebar nav prev #{pane_id}"
 set -g @resurrect-hook-post-restore-all '~/.local/bin/tmux-sidebar prune'
 run-shell -b "~/.local/bin/tmux-sidebar sync"
 ```

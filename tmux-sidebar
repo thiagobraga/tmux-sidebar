@@ -6,7 +6,7 @@ Uso:
   tmux-sidebar sync         garante uma sidebar em toda janela (ou remove todas se desligada)
   tmux-sidebar toggle       liga/desliga em todas as janelas
   tmux-sidebar new [dir]    nova janela ja com sidebar (sem redimensionar o shell)
-  tmux-sidebar nav next|prev  proximo/anterior pane da janela e, no fim deles, proxima/anterior aba
+  tmux-sidebar nav next|prev [pane]  proximo/anterior pane da janela e, no fim deles, proxima/anterior aba
   tmux-sidebar wake         acorda (redesenha) so as sidebars visiveis; para os hooks do tmux
   tmux-sidebar prune        fecha panes restaurados pelo resurrect que viraram shell com titulo "sidebar" e roda o sync
 
@@ -28,6 +28,6 @@ if __name__ == "__main__":
     if cmd == "new":
         new(*sys.argv[2:3])
     elif cmd == "nav":
-        nav(*sys.argv[2:3] or ["next"])
+        nav(*sys.argv[2:4] or ["next"])
     else:
         {"run": run, "sync": sync, "toggle": toggle, "wake": wake, "prune": prune}[cmd]()

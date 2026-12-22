@@ -126,10 +126,9 @@ def wake():
                 pass
 
 
-def nav(direction):
+def nav(direction, pane=None):
     # anda pelos panes reais de todas as abas da sessao, em ordem (panes da janela, depois a proxima aba), dando a volta nas pontas
-    target = os.environ.get("TMUX_PANE", "")
-    where = ["-t", target] if target else []
+    where = ["-t", pane] if pane else []
     session = tmux("display", "-p", *where, "#{session_id}")
     out = tmux("list-panes", "-s", "-t", session, "-F",
                SEP.join(["#{window_id}", "#{window_active}", "#{pane_id}", "#{pane_active}", "#{@sidebar}", "#{pane_start_command}"]))
