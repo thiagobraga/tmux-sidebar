@@ -35,8 +35,8 @@ bind -n MouseDown1Pane if -F '#{@sidebar}' 'send -M' 'select-pane -t= ; send -M'
 bind -n MouseDown2Pane if -F '#{||:#{@sidebar},#{||:#{pane_in_mode},#{mouse_any_flag}}}' 'send -M' 'paste-buffer -p'
 bind -n M-b run-shell "~/.local/bin/tmux-sidebar toggle"
 bind -n M-t run-shell "~/.local/bin/tmux-sidebar new #{q:pane_current_path}"
-bind -n M-Down run-shell "~/.local/bin/tmux-sidebar nav next #{pane_id}"
-bind -n M-Up run-shell "~/.local/bin/tmux-sidebar nav prev #{pane_id}"
+bind -n M-Down if -F '#{m:xterm.js*,#{client_termtype}}' 'send-keys M-Down' 'run-shell "~/.local/bin/tmux-sidebar nav next #{pane_id}"'
+bind -n M-Up if -F '#{m:xterm.js*,#{client_termtype}}' 'send-keys M-Up' 'run-shell "~/.local/bin/tmux-sidebar nav prev #{pane_id}"'
 set -g @resurrect-hook-post-restore-all '~/.local/bin/tmux-sidebar prune'
 run-shell -b "~/.local/bin/tmux-sidebar sync"
 ```
@@ -46,7 +46,7 @@ run-shell -b "~/.local/bin/tmux-sidebar sync"
 - `tmux-sidebar sync`: cria a sidebar nas janelas que não têm (ou remove todas se desligada).
 - `tmux-sidebar toggle`: liga/desliga (Alt+b).
 - `tmux-sidebar new [dir]`: nova aba já com sidebar (Alt+t). Com a sidebar desligada, cria uma janela normal.
-- `tmux-sidebar nav next|prev`: Alt+Down / Alt+Up. Anda pelos panes da janela e, depois do último (ou antes do primeiro), pela aba seguinte (ou anterior). Dá a volta nas pontas e nunca foca a sidebar.
+- `tmux-sidebar nav next|prev`: Alt+Down / Alt+Up. Anda pelos panes da janela e, depois do último (ou antes do primeiro), pela aba seguinte (ou anterior). Dá a volta nas pontas e nunca foca a sidebar. No terminal do VSCode (`xterm.js`) as duas teclas passam direto para o programa do pane.
 - `tmux-sidebar prune`: fecha panes que o tmux-resurrect restaurou como shell com título "sidebar" e roda o `sync`.
 - `tmux-sidebar wake`: redesenha na hora só as sidebars visíveis (janela ativa de uma sessão com cliente anexado).
 - `tmux-sidebar run`: o loop de desenho, roda dentro do pane da sidebar.

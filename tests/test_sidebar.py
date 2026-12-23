@@ -485,6 +485,33 @@ class NavKeys(unittest.TestCase):
         self.assertRegex(keys, r"M-Up\s.*tmux-sidebar nav prev #\{pane_id\}")
 
 
+class NavKeysInVSCode(unittest.TestCase):
+    """No terminal do VSCode o Alt+Up / Alt+Down fica com o programa do pane."""
+
+    def press_alt_down(self, termtype):
+        srv = Server(conf=True)
+        self.addCleanup(srv.close)
+        srv.t("split-window", "-h", "-t", "t:1", "cat -v")
+        srv.t("split-window", "-h", "-t", "t:1", "sleep 100000")
+        cat, other = srv.t("list-panes", "-t", "t:1", "-F", "#{pane_id}").split()[1:3]
+        srv.t("select-pane", "-t", cat)
+        # resposta ao XTVERSION: e assim que o tmux descobre qual e o terminal
+        os.write(srv._master, f"\x1bP>|{termtype}\x1b\\".encode())
+        self.assertTrue(wait_until(lambda: srv.t("list-clients", "-F", "#{client_termtype}") == termtype),
+                        "o tmux nao registrou o terminal do cliente")
+        os.write(srv._master, b"\x1b[1;3B")  # Alt+Down
+        return srv, cat, other
+
+    def test_key_reaches_the_program_in_vscode(self):
+        srv, cat, _ = self.press_alt_down("xterm.js(6.1.0)")
+        self.assertTrue(wait_until(lambda: "^[[1;3B" in srv.capture(cat)), srv.capture(cat))
+        self.assertEqual(srv.t("display", "-p", "-t", "t:", "#{pane_id}"), cat)
+
+    def test_key_still_navigates_in_other_terminals(self):
+        srv, _, other = self.press_alt_down("VTE(8400)")
+        self.assertTrue(wait_until(lambda: srv.t("display", "-p", "-t", "t:", "#{pane_id}") == other))
+
+
 class NarrowWindow(Base):
     """Item 7: se o tmux nao alcanca @sidebar-width (janela estreita) a sidebar continua desenhando."""
     windows = 1
