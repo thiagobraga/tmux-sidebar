@@ -1,22 +1,22 @@
 # tmux-sidebar
 
-Sidebar de abas para o tmux, no estilo da lista de terminais do VSCode.
+Tab sidebar for tmux, in the style of the VSCode terminal list.
 
-- Uma sidebar por janela, mostrando todas as abas (janelas) da sessão atual.
-- Janela com splits vira uma árvore (`┌ ├ └`), uma linha por pane.
-- Ícone do agente: `✳` Claude, `◆` opencode, `◎` Codex, `$` shell.
-- Cor: verde = trabalhando, laranja = chamou atenção (sino), sem cor = normal.
-- Mouse: clique seleciona, clique do meio fecha o pane, `+` cria aba, scroll troca de aba.
-- Duplo clique na área vazia da sidebar (linha em branco ou abaixo da lista) também cria uma aba.
-- Sem cor de fundo fixa: funciona em tema claro e escuro.
+- One sidebar per window, showing all tabs (windows) of the current session.
+- A window with splits becomes a tree (`┌ ├ └`), one row per pane.
+- Agent icon: `✳` Claude, `◆` opencode, `◎` Codex, `$` shell.
+- Color: green = working, orange = asked for attention (bell), no color = normal.
+- Mouse: click selects, middle click closes the pane, `+` creates a tab, scroll switches tabs.
+- Double click on the empty area of the sidebar (blank row or below the list) also creates a tab.
+- No fixed background color: works in light and dark themes.
 
-## Instalar
+## Install
 
 ```sh
 ln -s /p/projects/tmux-sidebar/tmux-sidebar ~/.local/bin/tmux-sidebar
 ```
 
-No `~/.tmux.conf`:
+In `~/.tmux.conf`:
 
 ```tmux
 set -g focus-events on
@@ -41,45 +41,45 @@ set -g @resurrect-hook-post-restore-all '~/.local/bin/tmux-sidebar prune'
 run-shell -b "~/.local/bin/tmux-sidebar sync"
 ```
 
-## Comandos
+## Commands
 
-- `tmux-sidebar sync`: cria a sidebar nas janelas que não têm (ou remove todas se desligada).
-- `tmux-sidebar toggle`: liga/desliga (Alt+b).
-- `tmux-sidebar new [dir]`: nova aba já com sidebar (Alt+t). Com a sidebar desligada, cria uma janela normal.
-- `tmux-sidebar nav next|prev`: Alt+Down / Alt+Up. Anda pelos panes da janela e, depois do último (ou antes do primeiro), pela aba seguinte (ou anterior). Dá a volta nas pontas e nunca foca a sidebar.
-- `tmux-sidebar prune`: fecha panes que o tmux-resurrect restaurou como shell com título "sidebar" e roda o `sync`.
-- `tmux-sidebar wake`: redesenha na hora só as sidebars visíveis (janela ativa de uma sessão com cliente anexado).
-- `tmux-sidebar run`: o loop de desenho, roda dentro do pane da sidebar.
+- `tmux-sidebar sync`: creates the sidebar in the windows that lack one (or removes them all if turned off).
+- `tmux-sidebar toggle`: turns it on/off (Alt+b).
+- `tmux-sidebar new [dir]`: new tab already with a sidebar (Alt+t). With the sidebar turned off, creates a normal window.
+- `tmux-sidebar nav next|prev`: Alt+Down / Alt+Up. Walks through the panes of the window and, after the last one (or before the first), through the next (or previous) tab. Wraps around at the ends and never focuses the sidebar.
+- `tmux-sidebar prune`: closes panes that tmux-resurrect restored as a shell titled "sidebar" and runs `sync`.
+- `tmux-sidebar wake`: redraws at once only the visible sidebars (active window of a session with an attached client).
+- `tmux-sidebar run`: the draw loop, runs inside the sidebar pane.
 
-## Hooks e mouse
+## Hooks and mouse
 
-- `window-linked` roda `sync` e `wake`: janela criada por `new-window`, `break-pane`, `move-window` ou `link-window` ganha sidebar.
-- O `after-new-window` antigo não é mais preciso: o `window-linked` já cobre a janela nova.
-- Não crie outro `set-hook -g window-linked`: ele substitui o primeiro. Use `set-hook -ga` para acrescentar.
-- `MouseDown1Pane` e `MouseDown2Pane`: o clique na sidebar não a deixa ativa nem por um instante (o padrão do tmux faz `select-pane` antes).
-- Sem esses binds a sidebar vira o pane ativo por um momento: o título do topo mostra "sidebar" e os hooks de pane disparam.
-- Se a janela de uma sidebar mudar de sessão (`move-window`, `join-pane`), ela passa a listar as abas da sessão nova.
-- O `prune` entra pelo `@resurrect-hook-post-restore-all`, então a sidebar restaurada como shell some sozinha.
+- `window-linked` runs `sync` and `wake`: a window created by `new-window`, `break-pane`, `move-window` or `link-window` gets a sidebar.
+- The old `after-new-window` is no longer needed: `window-linked` already covers the new window.
+- Do not create another `set-hook -g window-linked`: it replaces the first one. Use `set-hook -ga` to append.
+- `MouseDown1Pane` and `MouseDown2Pane`: a click on the sidebar does not make it active even for an instant (the tmux default does `select-pane` first).
+- Without these binds the sidebar becomes the active pane for a moment: the title at the top shows "sidebar" and the pane hooks fire.
+- If a sidebar's window moves to another session (`move-window`, `join-pane`), it starts listing the tabs of the new session.
+- `prune` comes in through `@resurrect-hook-post-restore-all`, so a sidebar restored as a shell goes away by itself.
 
-## Hooks de redesenho
+## Redraw hooks
 
-- Os hooks `wake` acima fazem a sidebar atualizar na hora, sem esperar o ciclo de 1 s.
-- Visível = janela ativa de uma sessão que tem cliente anexado. Só essas são acordadas.
-- Sessão sem cliente (detached) não conta: as sidebars dela ficam paradas até alguém anexar.
-- `client-attached` faz a sidebar redesenhar na hora quando você volta para a sessão.
-- Não use `pkill -WINCH` nos hooks: acorda todas as sidebars, de todas as sessões.
-- Sidebar visível atualiza a cada 1 s.
-- Sidebar escondida não lista os panes: a cada ~5 s só pergunta ao tmux se voltou a ficar visível.
-- Sem os hooks tudo continua funcionando, só com até ~5 s de atraso ao voltar para uma janela.
+- The `wake` hooks above make the sidebar update at once, without waiting for the 1 s cycle.
+- Visible = active window of a session that has an attached client. Only those are woken.
+- A session without a client (detached) does not count: its sidebars stay idle until someone attaches.
+- `client-attached` makes the sidebar redraw at once when you come back to the session.
+- Do not use `pkill -WINCH` in the hooks: it wakes all sidebars, of all sessions.
+- A visible sidebar updates every 1 s.
+- A hidden sidebar does not list the panes: every ~5 s it only asks tmux whether it became visible again.
+- Without the hooks everything still works, only with up to ~5 s of delay when going back to a window.
 
-## Erros
+## Errors
 
-- Se a sidebar falhar, ela segue rodando e grava o erro em `$XDG_RUNTIME_DIR/tmux-sidebar.log` (ou na pasta temporária).
-- O lock do `sync` fica no mesmo lugar (`tmux-sidebar-<uid>.lock`). Se não abrir, o `sync` roda sem lock.
-- O log tem no máximo 256 KB: passou disso, recomeça do zero.
-- Se o terminal da sidebar sumir, ela encerra.
+- If the sidebar fails, it keeps running and writes the error to `$XDG_RUNTIME_DIR/tmux-sidebar.log` (or to the temp folder).
+- The `sync` lock lives in the same place (`tmux-sidebar-<uid>.lock`). If it cannot be opened, `sync` runs without a lock.
+- The log is at most 256 KB: past that, it starts over from scratch.
+- If the sidebar's terminal goes away, it exits.
 
-## Limites conhecidos
+## Known limits
 
-- Estado "erro" (vermelho) ainda não é detectado.
-- Sem o hook do resurrect acima, rode `tmux-sidebar prune` depois de restaurar.
+- The "error" state (red) is not detected yet.
+- Without the resurrect hook above, run `tmux-sidebar prune` after restoring.

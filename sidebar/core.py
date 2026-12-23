@@ -17,16 +17,16 @@ def opt(name, default):
 
 
 def is_sidebar(flag, start):
-    # mesmo criterio no sync e no snapshot: marca @sidebar OU comando de inicio (a marca so entra depois da criacao do pane)
+    # same criterion in sync and in snapshot: @sidebar mark OR start command (the mark is only set after the pane is created)
     return flag == "1" or "tmux-sidebar run" in start
 
 
 def is_visible(active, attached):
-    # visivel = janela ativa da sessao E sessao com cliente anexado (o window_active de sessao detached continua 1)
+    # visible = active window of the session AND session with an attached client (window_active of a detached session stays 1)
     return active == "1" and attached.isdigit() and int(attached) > 0
 
 
 def runtime_path(name):
-    # $XDG_RUNTIME_DIR (privada do usuario) primeiro, se a pasta existir; sem ela, a pasta temporaria
+    # $XDG_RUNTIME_DIR (private to the user) first, if the folder exists; without it, the temp folder
     base = os.environ.get("XDG_RUNTIME_DIR")
     return os.path.join(base if base and os.path.isdir(base) else tempfile.gettempdir(), name)

@@ -9,7 +9,7 @@ from sidebar.core import SEP, is_sidebar, is_visible, tmux
 EMPTY_SINCE = {}
 
 
-HOVER = [None]  # indice da linha sob o mouse (mostra o "x" de fechar)
+HOVER = [None]  # index of the row under the mouse (shows the close "x")
 
 
 def width_of(s):
@@ -77,7 +77,7 @@ def snapshot(session, me=None, geo=None):
 
 def render(session, rows_out, width, me=None, geo=None):
     wins = snapshot(session, me, geo)
-    # janela so com a sidebar: fecha
+    # window with only the sidebar: closes it
     now = time.time()
     for w in wins:
         if not w["panes"] and w["sidebars"]:
@@ -92,11 +92,11 @@ def render(session, rows_out, width, me=None, geo=None):
     nw = max([len(w["idx"]) for w in wins] + [1])
     lines = []
     rows_out.clear()
-    lines.append(f"{dim}{clip(' ABAS', width - 3)}{rst}{dim} + {rst}")
+    lines.append(f"{dim}{clip(' TABS', width - 3)}{rst}{dim} + {rst}")
     rows_out.append(("new", None))
     for w in wins:
         n = len(w["panes"])
-        # cada sidebar destaca a PROPRIA janela: ela so aparece com a janela ativa, entao o frame guardado enquanto escondida continua certo
+        # each sidebar highlights its OWN window: it only shows up with the window active, so the frame kept while hidden stays correct
         here = w["own"] if me else w["active"]
         for i, p in enumerate(w["panes"]):
             icon, agent = agent_icon(p["cmd"], p["title"])
@@ -127,7 +127,7 @@ def render(session, rows_out, width, me=None, geo=None):
             lines.append(line)
             rows_out.append(("pane", (w["id"], p["id"], n)))
     lines.append("")
-    lines.append(f"{dim} + nova aba{rst}")
+    lines.append(f"{dim} + new tab{rst}")
     rows_out.append(None)
     rows_out.append(("new", None))
     return lines

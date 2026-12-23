@@ -1,7 +1,7 @@
-"""Infra de teste: servidor tmux isolado + helpers (usado por repro.py e test_sidebar.py).
+"""Test infra: isolated tmux server + helpers (used by reproduce.py and the test_*.py files).
 
-Nada aqui toca no tmux do usuario: o servidor vive num socket temporario (tmux -S)
-e o script e copiado para um diretorio temporario.
+Nothing here touches the user's tmux: the server lives on a temporary socket (tmux -S)
+and the script is copied to a temporary directory.
 """
 import fcntl
 import importlib.util
@@ -16,10 +16,11 @@ import tempfile
 import termios
 import threading
 import time
+import unittest
 from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# SIDEBAR_SCRIPT permite rodar os testes contra outra copia do script (ex.: o HEAD antigo)
+# SIDEBAR_SCRIPT allows running the tests against another copy of the script (e.g. the old HEAD)
 SCRIPT = os.path.realpath(os.environ.get("SIDEBAR_SCRIPT") or os.path.join(HERE, "..", "tmux-sidebar"))
 README = os.path.join(HERE, "..", "README.md")
 SEP = "\x1f"
@@ -30,7 +31,7 @@ WAKE_HOOKS = HOOKS + ["client-attached"]
 
 
 class Server:
-    """Servidor tmux proprio, com uma copia do script (pkill do teste so acha as copias dele)."""
+    """Own tmux server, with a copy of the script (the test's pkill only finds its own copies)."""
 
     def __init__(self, script=SCRIPT, hooks=False, shim=False, attached=True, conf=False):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="sbtest-"))
@@ -41,31 +42,31 @@ class Server:
         pkg = os.path.join(os.path.dirname(script), "sidebar")
         if os.path.isdir(pkg):
             shutil.copytree(pkg, os.path.join(self.dir, "sidebar"), ignore=shutil.ignore_patterns("__pycache__"))
-        # o script chama "tmux" sem -S: o TMUX do ambiente aponta para este servidor
+        # the script calls "tmux" without -S: the TMUX in the environment points to this server
         self.env = {k: v for k, v in os.environ.items() if k != "TMUX_PANE"}
         self.env["TMUX"] = f"{self.sock},0,0"
         self._saved = None
         self._client = self._master = self._drain = None
         try:
             self.t("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "140", "-y", "40", "sleep 100000")
-            # sh nao le ~/.zshenv & cia: o PATH do servidor (shim, bin falso) chega intacto aos panes
+            # sh does not read ~/.zshenv & co: the server's PATH (shim, fake bin) reaches the panes intact
             for o in (["base-index", "1"], ["@sidebar-width", "26"], ["focus-events", "on"], ["default-shell", "/bin/sh"]):
                 self.t("set", "-g", *o)
             self.t("move-window", "-s", "t:0", "-t", "t:1")
-            # o log de erros da sidebar (XDG_RUNTIME_DIR) fica no diretorio do teste, nunca no do usuario
+            # the sidebar's error log (XDG_RUNTIME_DIR) stays in the test directory, never in the user's
             self.t("set-environment", "-g", "XDG_RUNTIME_DIR", self.dir)
             self.log = os.path.join(self.dir, "tmux.log")
             if shim:
                 self._install_shim()
             if conf:
-                # primeiro o README: os `set-hook -g` dele substituem o indice 0 e apagariam os hooks do teste
+                # README first: its `set-hook -g` lines replace index 0 and would wipe the test's hooks
                 self.source_readme()
             if hooks == "wake":
-                # hooks recomendados no README: so acordam as sidebars visiveis
+                # hooks recommended in the README: they only wake the visible sidebars
                 for h in WAKE_HOOKS:
                     self.t("set-hook", "-g", h, f"run-shell -b \"{self.script} wake\"")
             elif hooks:
-                # igual ao ~/.tmux.conf: cada hook acorda todas as sidebars com SIGWINCH
+                # same as ~/.tmux.conf: each hook wakes all sidebars with SIGWINCH
                 pat = f"[{self.script[0]}]{self.script[1:]} run"
                 for h in HOOKS:
                     self.t("set-hook", "-g", h, f"run-shell -b \"pkill -WINCH -f '{pat}'\"")
@@ -76,25 +77,25 @@ class Server:
             raise
 
     def source_readme(self):
-        """Aplica o trecho de tmux.conf do README (a fonte da verdade): o teste usa a configuracao que o usuario copia."""
+        """Applies the tmux.conf snippet from the README (the source of truth): the test uses the config the user copies."""
         with open(README) as f:
-            # o bloco logo depois de "No `~/.tmux.conf`:" (nao o primeiro bloco tmux qualquer do arquivo)
-            m = re.search(r"No `~/\.tmux\.conf`:\s*```tmux\n(.*?)```", f.read(), re.S)
+            # the block right after "In `~/.tmux.conf`:" (not just the first tmux block in the file)
+            m = re.search(r"In `~/\.tmux\.conf`:\s*```tmux\n(.*?)```", f.read(), re.S)
         if not m:
-            raise RuntimeError("trecho de tmux.conf nao encontrado no README")
+            raise RuntimeError("tmux.conf snippet not found in the README")
         path = os.path.join(self.dir, "readme.conf")
         with open(path, "w") as f:
             f.write(m.group(1).replace("~/.local/bin/tmux-sidebar", self.script))
         r = subprocess.run(["tmux", "-S", self.sock, "source-file", path], capture_output=True, text=True)
         if r.returncode or r.stderr:
-            raise RuntimeError(f"trecho do README com erro: {r.stderr}")
+            raise RuntimeError(f"README snippet has an error: {r.stderr}")
 
     def click(self, x, y, button=0):
-        """Clique no terminal de fora (o pty do cliente): o tmux o trata como mouse de verdade e roda os binds."""
+        """Click on the outer terminal (the client's pty): tmux treats it as a real mouse and runs the binds."""
         os.write(self._master, f"\x1b[<{button};{x};{y}M\x1b[<{button};{x};{y}m".encode())
 
     def attach(self):
-        """Cliente de verdade preso a um pty: sem ele a sessao e "detached" e nenhuma sidebar conta como visivel."""
+        """Real client attached to a pty: without it the session is "detached" and no sidebar counts as visible."""
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
         env = {k: v for k, v in self.env.items() if k != "TMUX"}
@@ -114,7 +115,7 @@ class Server:
         self._drain = threading.Thread(target=drain, daemon=True)
         self._drain.start()
         if not wait_until(lambda: self.t("display", "-p", "-t", "t", "#{session_attached}") == "1", timeout=5.0):
-            raise RuntimeError("cliente nao anexou")
+            raise RuntimeError("client did not attach")
 
     def detach(self):
         self.t("detach-client", "-s", "t")
@@ -131,9 +132,9 @@ class Server:
             os.close(self._master)
 
     def _install_shim(self):
-        """`tmux` falso no PATH do servidor: registra (pid pai, pane, argv) e chama o tmux de verdade.
+        """Fake `tmux` in the server's PATH: records (parent pid, pane, argv) and calls the real tmux.
 
-        So os panes deste servidor herdam o PATH (PATH do cliente que cria o pane): o resto do sistema nao muda.
+        Only the panes of this server inherit the PATH (PATH of the client that creates the pane): the rest of the system does not change.
         """
         d = os.path.join(self.dir, "shim")
         os.mkdir(d)
@@ -144,11 +145,11 @@ class Server:
         self.set_path(f"{d}:{os.environ['PATH']}")
 
     def set_path(self, path):
-        # o tmux copia o PATH do cliente que cria o pane (set-environment nao vale para PATH): aqui o cliente e o srv.sb()
+        # tmux copies the PATH of the client that creates the pane (set-environment does not work for PATH): here the client is srv.sb()
         self.env["PATH"] = path
 
     def calls(self):
-        """chamadas ao tmux feitas pelos panes (precisa de shim=True): [(pid pai, pane, argv)]"""
+        """tmux calls made by the panes (needs shim=True): [(parent pid, pane, argv)]"""
         try:
             with open(self.log) as f:
                 return [tuple(l.rstrip("\n").split("\t", 2)) for l in f if l.count("\t") == 2]
@@ -166,10 +167,10 @@ class Server:
         for i in range(2, n + 1):
             self.t("new-window", "-d", "-t", f"t:{i}", "sleep 100000")
         for i in range(1, n + 1):
-            self.t("select-pane", "-t", f"t:{i}.0", "-T", f"aba {i}")
+            self.t("select-pane", "-t", f"t:{i}.0", "-T", f"tab {i}")
 
     def sidebars(self):
-        """{indice da janela: pane da sidebar}"""
+        """{window index: sidebar pane}"""
         out = self.t("list-panes", "-s", "-t", "=t", "-F", f"#{{window_index}}{SEP}#{{pane_id}}{SEP}#{{@sidebar}}")
         res = {}
         for line in out.splitlines():
@@ -179,7 +180,7 @@ class Server:
         return res
 
     def script_panes(self):
-        """ids de todos os panes cujo comando de inicio e o script (sidebars, marcadas ou nao)"""
+        """ids of all panes whose start command is the script (sidebars, marked or not)"""
         out = self.t("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{pane_start_command}}")
         return {l.split(SEP)[0] for l in out.splitlines() if self.script in l}
 
@@ -190,7 +191,7 @@ class Server:
             if len(sbs) == n and all(self.t("display", "-p", "-t", p, "#{@sidebar-ready}") == "1" for p in sbs.values()):
                 return sbs
             time.sleep(0.05)
-        raise RuntimeError(f"sidebars nao ficaram prontas: {self.sidebars()}")
+        raise RuntimeError(f"sidebars did not become ready: {self.sidebars()}")
 
     def capture(self, pane):
         return self.t("capture-pane", "-p", "-e", "-t", pane)
@@ -199,13 +200,13 @@ class Server:
         return self.t("display", "-p", "-t", "t:", "#{window_id}")
 
     def use_in_process(self):
-        """Aponta o TMUX deste processo para o servidor isolado (para chamar o script como modulo)."""
+        """Points this process's TMUX to the isolated server (to call the script as a module)."""
         self._saved = (os.environ.get("TMUX"), os.environ.get("TMUX_PANE"))
         os.environ["TMUX"] = f"{self.sock},0,0"
         os.environ.pop("TMUX_PANE", None)
 
     def load_module(self):
-        """Carrega a copia do script como modulo; os tmux() dele caem neste servidor."""
+        """Loads the copy of the script as a module; its tmux() calls land on this server."""
         self.use_in_process()
         forget_package()
         loader = SourceFileLoader("sidebar_under_test", self.script)
@@ -228,13 +229,13 @@ class Server:
 
 
 def forget_package():
-    """Cada carga do script comeca do zero: o pacote `sidebar` em cache traria o estado (HOVER, EMPTY_SINCE) da carga anterior."""
+    """Each load of the script starts from scratch: the cached `sidebar` package would bring the state (HOVER, EMPTY_SINCE) from the previous load."""
     for name in [n for n in sys.modules if n == "sidebar" or n.startswith("sidebar.")]:
         del sys.modules[name]
 
 
 def load_script(script=SCRIPT):
-    """Carrega o script como modulo (sem tmux): para testar funcoes puras."""
+    """Loads the script as a module (without tmux): to test pure functions."""
     forget_package()
     loader = SourceFileLoader("sidebar_pure", script)
     spec = importlib.util.spec_from_loader("sidebar_pure", loader)
@@ -244,7 +245,7 @@ def load_script(script=SCRIPT):
 
 
 def wait_until(fn, timeout=3.0, interval=0.03):
-    """Repete fn() ate devolver algo verdadeiro; devolve o valor ou o ultimo (falso) no timeout."""
+    """Repeats fn() until it returns something truthy; returns that value or the last (falsy) one on timeout."""
     end = time.time() + timeout
     v = fn()
     while not v and time.time() < end:
@@ -254,7 +255,7 @@ def wait_until(fn, timeout=3.0, interval=0.03):
 
 
 def highlighted(capture):
-    """(indice da aba destacada, texto da linha) no frame capturado com -e."""
+    """(index of the highlighted tab, row text) in the frame captured with -e."""
     for line in capture.splitlines():
         if any("7" in m.split(";") for m in SGR.findall(line)):
             text = SGR.sub("", line).strip()
@@ -272,12 +273,12 @@ def hover(srv, pane, y, x=5):
 
 
 def mouse(srv, pane, y, x=5):
-    # passa o mouse na linha (liga o hover/x), aperta e solta, como o tmux entrega com mouse on
+    # moves the mouse over the row (turns on the hover/x), presses and releases, as tmux delivers it with mouse on
     send(srv, pane, f"\x1b[<35;{x};{y}M\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
 
 
 def stale_trial(srv, sbs, cur, target, limit=1.5):
-    """Clica na aba `target` pela sidebar de `cur` e mede quanto tempo a sidebar nova fica errada."""
+    """Clicks tab `target` through the sidebar of `cur` and measures how long the new sidebar stays wrong."""
     mouse(srv, sbs[cur], y=target + 1)
     t0 = time.perf_counter()
     switched = wrong = None
@@ -292,6 +293,19 @@ def stale_trial(srv, sbs, cur, target, limit=1.5):
         idx, text = highlighted(cap)
         if idx == target:
             return dict(ms=(dt - switched) if wrong else 0.0, wrong=wrong, switched=True)
-        wrong = wrong or text or "(nenhuma linha destacada)"
+        wrong = wrong or text or "(no highlighted row)"
         time.sleep(0.02)
     return dict(ms=None, wrong=wrong, switched=switched is not None)
+
+
+class Base(unittest.TestCase):
+    windows = 4
+    shim = False
+
+    def setUp(self):
+        self.srv = Server(hooks=False, shim=self.shim)
+        self.addCleanup(self.srv.close)
+        self.srv.add_windows(self.windows)
+        self.srv.sb("sync")
+        self.sbs = self.srv.wait_ready(self.windows)
+        self.srv.t("select-window", "-t", "t:1")

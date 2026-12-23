@@ -8,7 +8,7 @@ import time
 from sidebar.core import SEP, is_sidebar, is_visible, opt, runtime_path, tmux
 
 
-CHILDREN = []  # processos `new` soltos pelo clique em "+ nova aba"
+CHILDREN = []  # detached `new` processes started by the click on "+ new tab"
 
 
 def sidebar_panes():
@@ -22,13 +22,13 @@ def sidebar_panes():
 
 
 def lock_sync():
-    # O_NOFOLLOW e sem truncar: link simbolico plantado no lugar do lock nao e seguido nem apaga o alvo.
-    # Se nao der para abrir, o sync segue sem lock (sidebar repetida por corrida o proximo sync fecha)
+    # O_NOFOLLOW and no truncation: a symlink planted in place of the lock is not followed and its target is not wiped.
+    # If it cannot be opened, sync goes on without a lock (a sidebar duplicated by a race is closed by the next sync)
     try:
         fd = os.open(runtime_path(f"tmux-sidebar-{os.getuid()}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError:
         return None
-    lock = os.fdopen(fd, "r+")  # o lock vale enquanto o objeto viver (ate o fim do sync)
+    lock = os.fdopen(fd, "r+")  # the lock holds while the object is alive (until the end of sync)
     fcntl.flock(lock, fcntl.LOCK_EX)
     return lock
 
@@ -63,7 +63,7 @@ def sync():
 
 
 def prune():
-    # panes restaurados pelo resurrect: titulo "sidebar" mas sem ser sidebar de verdade (viraram shell); a sidebar real fica
+    # panes restored by resurrect: titled "sidebar" but not a real sidebar (they became a shell); the real sidebar stays
     out = tmux("list-panes", "-a", "-F", f"#{{pane_id}}{SEP}#{{pane_title}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
     for line in out.splitlines():
         pid, title, flag, start = (line.split(SEP) + ["", "", "", ""])[:4]
@@ -73,7 +73,7 @@ def prune():
 
 
 def new(path=None):
-    # a sidebar nasce primeiro e o shell nasce ja na largura final: nada e redimensionado
+    # the sidebar is born first and the shell is born already at its final width: nothing is resized
     side = opt("@sidebar-side", "left")
     width = int(opt("@sidebar-width", "26"))
     path = path or tmux("display", "-p", "#{pane_current_path}")
@@ -81,7 +81,7 @@ def new(path=None):
     target = os.environ.get("TMUX_PANE", "")
     where = ["-t", tmux("display", "-p", "-t", target, "#{session_id}") + ":"] if target else []
     if opt("@sidebar-enabled", "on") != "on":
-        # sidebar desligada: janela normal no diretorio, ja selecionada
+        # sidebar turned off: normal window in the directory, already selected
         tmux("new-window", *where, "-c", path)
         return
     out = tmux("new-window", "-d", *where, "-P", "-F", f"#{{pane_id}}{SEP}#{{window_width}}{SEP}#{{window_id}}",
@@ -93,29 +93,29 @@ def new(path=None):
     if side != "left":
         flags.insert(1, "-b")
     tmux("split-window", *flags)
-    # espera a sidebar desenhar o primeiro frame (ate 0,6 s) antes de mostrar a janela
+    # waits for the sidebar to draw its first frame (up to 0.6 s) before showing the window
     for _ in range(60):
         if tmux("display", "-p", "-t", sb, "#{@sidebar-ready}") == "1":
             break
         time.sleep(0.01)
-    # so mostra a janela depois de pronta (sidebar + shell no lugar): sem frame intermediario
+    # only shows the window once it is ready (sidebar + shell in place): no intermediate frame
     tmux("select-window", "-t", wid)
 
 
 def reap_children():
-    CHILDREN[:] = [c for c in CHILDREN if c.poll() is None]  # colhe os que ja terminaram (sem zumbis)
+    CHILDREN[:] = [c for c in CHILDREN if c.poll() is None]  # reaps the ones that already finished (no zombies)
 
 
 def new_detached(path):
-    # o new() espera ate 0,6 s pela sidebar nova: roda em processo proprio para nao travar os cliques do laco
-    # (o ambiente segue junto: TMUX_PANE faz o new() criar a janela na mesma sessao)
+    # new() waits up to 0.6 s for the new sidebar: runs in its own process so it does not block the loop's clicks
+    # (the environment goes along: TMUX_PANE makes new() create the window in the same session)
     reap_children()
     CHILDREN.append(subprocess.Popen([os.path.realpath(sys.argv[0]), "new", path], start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
 def wake():
-    # SIGWINCH so nas sidebars visiveis: as escondidas conferem a propria visibilidade sozinhas
+    # SIGWINCH only to the visible sidebars: the hidden ones check their own visibility by themselves
     out = tmux("list-panes", "-a", "-F", f"#{{pane_pid}}{SEP}#{{window_active}}{SEP}#{{session_attached}}{SEP}#{{@sidebar}}{SEP}#{{pane_start_command}}")
     for line in out.splitlines():
         pid, active, attached, flag, start = (line.split(SEP) + ["", "", "", "", ""])[:5]
@@ -127,7 +127,7 @@ def wake():
 
 
 def nav(direction, pane=None):
-    # anda pelos panes reais de todas as abas da sessao, em ordem (panes da janela, depois a proxima aba), dando a volta nas pontas
+    # walks through the real panes of all tabs of the session, in order (panes of the window, then the next tab), wrapping around at the ends
     where = ["-t", pane] if pane else []
     session = tmux("display", "-p", *where, "#{session_id}")
     out = tmux("list-panes", "-s", "-t", session, "-F",
@@ -138,7 +138,7 @@ def nav(direction, pane=None):
         if len(f) < 6 or is_sidebar(f[4], f[5]):
             continue
         if cur is None and f[1] == "1":
-            cur = len(flat)  # sem pane ativo real (sidebar ativa): comeca no primeiro pane da aba ativa
+            cur = len(flat)  # no real active pane (sidebar active): starts at the first pane of the active tab
         if f[1] == "1" and f[3] == "1":
             cur = len(flat)
         flat.append((f[0], f[2]))

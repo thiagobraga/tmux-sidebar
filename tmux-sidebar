@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Sidebar de abas para o tmux, estilo abas do terminal do VSCode.
+"""Tab sidebar for tmux, in the style of the VSCode terminal tabs.
 
-Uso:
-  tmux-sidebar run          roda dentro do painel da sidebar (desenha a lista)
-  tmux-sidebar sync         garante uma sidebar em toda janela (ou remove todas se desligada)
-  tmux-sidebar toggle       liga/desliga em todas as janelas
-  tmux-sidebar new [dir]    nova janela ja com sidebar (sem redimensionar o shell)
-  tmux-sidebar nav next|prev [pane]  proximo/anterior pane da janela e, no fim deles, proxima/anterior aba
-  tmux-sidebar wake         acorda (redesenha) so as sidebars visiveis; para os hooks do tmux
-  tmux-sidebar prune        fecha panes restaurados pelo resurrect que viraram shell com titulo "sidebar" e roda o sync
+Usage:
+  tmux-sidebar run          runs inside the sidebar pane (draws the list)
+  tmux-sidebar sync         ensures one sidebar in every window (or removes them all if turned off)
+  tmux-sidebar toggle       turns it on/off in all windows
+  tmux-sidebar new [dir]    new window already with a sidebar (without resizing the shell)
+  tmux-sidebar nav next|prev [pane]  next/previous pane of the window and, past the last one, next/previous tab
+  tmux-sidebar wake         wakes (redraws) only the visible sidebars; for the tmux hooks
+  tmux-sidebar prune        closes panes restored by resurrect that became a shell titled "sidebar" and runs sync
 
-Opcoes do tmux (set -g):
-  @sidebar-side   left | right   (padrao left)
-  @sidebar-width  colunas        (padrao 26)
+tmux options (set -g):
+  @sidebar-side   left | right   (default left)
+  @sidebar-width  columns        (default 26)
 """
 import os
 import sys

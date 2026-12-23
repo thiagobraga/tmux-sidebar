@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Reproduz dois bugs da sidebar num tmux isolado (nao toca no seu tmux).
+"""Reproduces two sidebar bugs in an isolated tmux (does not touch your tmux).
 
-1. Frame velho ao trocar de aba.
-   A sidebar de uma janela escondida guarda o ultimo frame que desenhou:
-   o do clique que saiu dela (a aba de destino destacada, com o x do hover).
-   Ao voltar para essa janela, o tmux mostra esse frame ate o processo
-   da sidebar acordar e redesenhar.
-2. Corrida do @sidebar.
-   sync/new criam o pane da sidebar e so depois marcam @sidebar=1.
-   Nesse meio-tempo o list-panes mostra a sidebar como um pane comum,
-   e o render desenha uma linha a mais na lista.
+1. Stale frame when switching tabs.
+   The sidebar of a hidden window keeps the last frame it drew:
+   the one from the click that left it (the target tab highlighted, with the hover x).
+   When going back to that window, tmux shows that frame until the sidebar
+   process wakes up and redraws.
+2. @sidebar race.
+   sync/new create the sidebar pane and only then set @sidebar=1.
+   In the meantime list-panes shows the sidebar as an ordinary pane,
+   and render draws one extra row in the list.
 
-Sai com 1 se algum bug aparecer, 0 se nada aparecer (serve de teste de regressao).
+Exits with 1 if any bug shows up, 0 if nothing shows up (works as a regression test).
 
-Uso: tests/repro.py [--script CAMINHO] [--trials N] [--windows N] [--creations N]
+Usage: tests/reproduce.py [--script PATH] [--trials N] [--windows N] [--creations N]
 """
 import argparse
 import os
@@ -41,7 +41,7 @@ def repro_stale(script, windows, trials, hooks):
             target = random.choice([w for w in sbs if w != cur])
             res.append(stale_trial(srv, sbs, cur, target))
             cur = target
-            # espera fora de fase com o timeout de 1 s do select das sidebars
+            # wait out of phase with the 1 s timeout of the sidebars' select
             time.sleep(random.uniform(1.1, 2.0))
         return res
     finally:
@@ -53,7 +53,7 @@ def repro_race(script, creations):
     seen, stop = set(), threading.Event()
 
     def watch():
-        # o que a sidebar desenharia: qualquer pane do script listado como aba (snapshot) e bug
+        # what the sidebar would draw: any script pane listed as a tab (snapshot) is a bug
         while not stop.is_set():
             for w in mod.snapshot("t"):
                 seen.update(p["id"] for p in w["panes"])
@@ -92,28 +92,28 @@ def main():
 
     print(f"script: {script}")
     for hooks in (False, True, "wake"):
-        label = {False: "sem hooks (so o timeout de 1 s)", True: "com os hooks de SIGWINCH do tmux.conf (pkill)",
-                 "wake": "com os hooks `tmux-sidebar wake`"}[hooks]
+        label = {False: "without hooks (only the 1 s timeout)", True: "with the SIGWINCH hooks from tmux.conf (pkill)",
+                 "wake": "with the `tmux-sidebar wake` hooks"}[hooks]
         res = repro_stale(script, a.windows, a.trials, hooks)
         bad = [r for r in res if r["wrong"]]
         ms = [r["ms"] for r in bad if r["ms"] is not None]
-        print(f"\n[1] frame velho ao trocar de aba, {label}")
-        print(f"    {len(bad)} de {len(res)} trocas mostraram a aba errada destacada")
+        print(f"\n[1] stale frame when switching tabs, {label}")
+        print(f"    {len(bad)} of {len(res)} switches showed the wrong tab highlighted")
         if ms:
-            print(f"    tempo na tela: mediana {statistics.median(ms):.0f} ms, max {max(ms):.0f} ms")
+            print(f"    time on screen: median {statistics.median(ms):.0f} ms, max {max(ms):.0f} ms")
         if any(r["ms"] is None for r in bad):
-            print("    alguma troca nao corrigiu em 1,5 s")
+            print("    some switch did not correct itself within 1.5 s")
         if bad:
             ex = next((r for r in bad if "×" in r["wrong"]), bad[0])
-            print(f"    exemplo do frame velho: {ex['wrong']!r}")
+            print(f"    example of the stale frame: {ex['wrong']!r}")
         bug |= bool(bad)
 
-    print("\n[2] corrida do @sidebar (sidebar nova listada como aba pelo snapshot da sidebar)")
+    print("\n[2] @sidebar race (new sidebar listed as a tab by the sidebar's snapshot)")
     for how, (hit, total) in repro_race(script, a.creations).items():
-        print(f"    {how}: {hit} de {total} sidebars novas apareceram como aba no snapshot")
+        print(f"    {how}: {hit} of {total} new sidebars showed up as a tab in the snapshot")
         bug |= hit > 0
 
-    print("\nRESULTADO:", "bug reproduzido" if bug else "nenhum bug apareceu")
+    print("\nRESULT:", "bug reproduced" if bug else "no bug showed up")
     sys.exit(1 if bug else 0)
 
 

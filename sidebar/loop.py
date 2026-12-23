@@ -14,27 +14,17 @@ from sidebar.ctl import new_detached, reap_children
 from sidebar.render import HOVER, render
 
 
-HIDDEN_PROBE = 5.0  # segundos entre as sondas de visibilidade de uma sidebar escondida (sem hooks `wake`)
-
-
+HIDDEN_PROBE = 5.0  # seconds between the visibility probes of a hidden sidebar (without `wake` hooks)
 LOG_MAX = 256 * 1024
-
-
-EMPTY_CLICK = [0.0]  # instante do ultimo clique em area vazia (duplo clique abre aba)
-
-
+EMPTY_CLICK = [0.0]  # time of the last click on an empty area (double click opens a tab)
 MOUSE_RE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
-
-
-# prefixo de sequencia ainda incompleta (a leitura do terminal pode parti-la no meio)
+# prefix of a still incomplete sequence (the terminal read can split it in the middle)
 PARTIAL_RE = re.compile(r"\x1b(\[(<\d*(;\d*(;\d*)?)?)?)?\Z")
-
-
 LAST_ERROR = [None]
 
 
 def parse_input(buf):
-    """Entrada do terminal -> (eventos, resto). O resto e um prefixo incompleto, guardado para a proxima leitura."""
+    """Terminal input -> (events, rest). The rest is an incomplete prefix, kept for the next read."""
     events = []
     while buf:
         m = MOUSE_RE.match(buf)
@@ -55,18 +45,18 @@ def parse_input(buf):
 
 
 def log_error():
-    # traceback no log ($XDG_RUNTIME_DIR/tmux-sidebar.log); o mesmo erro repetido por volta nao enche o arquivo
+    # traceback in the log ($XDG_RUNTIME_DIR/tmux-sidebar.log); the same error repeated on every iteration does not fill the file
     tb = traceback.format_exc()
     if tb == LAST_ERROR[0]:
         return
     LAST_ERROR[0] = tb
     path = runtime_path("tmux-sidebar.log")
     try:
-        # O_NOFOLLOW: link simbolico plantado no lugar do log nao e seguido; qualquer falha so desiste de logar
+        # O_NOFOLLOW: a symlink planted in place of the log is not followed; any failure just gives up on logging
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         try:
             if os.fstat(fd).st_size > LOG_MAX:
-                os.ftruncate(fd, 0)  # limite simples: passou de 256 KB, recomeca
+                os.ftruncate(fd, 0)  # simple limit: past 256 KB, start over
             os.write(fd, f"{time.strftime('%F %T')} pane {os.environ.get('TMUX_PANE', '')}\n{tb}\n".encode("utf-8", "replace"))
         finally:
             os.close(fd)
@@ -85,11 +75,11 @@ def run():
     rows = []
     last = None
     width = 26
-    hidden = False  # a janela estava escondida no ultimo desenho
-    probe_at = 0.0  # proxima sonda de visibilidade (so escondida)
-    asked = None  # (largura pedida, largura da janela, largura do pane) do ultimo resize-pane
+    hidden = False  # the window was hidden at the last draw
+    probe_at = 0.0  # next visibility probe (only when hidden)
+    asked = None  # (requested width, window width, pane width) of the last resize-pane
     last_mouse = time.time()
-    # SIGWINCH (do tmux ou de um hook) acorda o select via pipe: redesenho imediato, sem polling rapido
+    # SIGWINCH (from tmux or from a hook) wakes the select through a pipe: immediate redraw, without fast polling
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
@@ -98,12 +88,12 @@ def run():
     def draw():
         nonlocal last, width, hidden, probe_at, asked, session
         geo = {}
-        # `rows` so troca depois dos retornos antecipados (largura errada, sem geo): clique/hover usam as linhas do ultimo frame calculado para a tela
+        # `rows` only changes after the early returns (wrong width, no geo): click/hover use the rows of the last frame computed for the screen
         fresh = []
-        # uma unica chamada ao tmux por redesenho
+        # a single tmux call per redraw
         lines = render(session, fresh, width, me, geo)
         if not geo:
-            # a janela da sidebar pode ter mudado de sessao (move-window, join-pane): acha a sessao atual dela e desenha essa
+            # the sidebar's window may have moved to another session (move-window, join-pane): finds its current session and draws that one
             now = tmux("display", "-p", "-t", me, "#{session_id}")
             if not now or now == session:
                 return
@@ -115,14 +105,14 @@ def run():
             width = geo["w"]
             lines = render(session, fresh, width, me, geo)
         if str(width) != geo["want"] and geo["visible"] and asked != (geo["want"], geo["ww"], width):
-            # pede a largura, mas segue desenhando na atual: em janela estreita o tmux pode nao alcancar @sidebar-width
-            # (so repete o pedido se a largura pedida, a da janela ou a do pane mudou: nao insiste a cada desenho)
+            # requests the width, but keeps drawing at the current one: in a narrow window tmux may not reach @sidebar-width
+            # (only repeats the request if the requested width, the window's or the pane's changed: does not insist on every draw)
             asked = (geo["want"], geo["ww"], width)
             tmux("resize-pane", "-t", me, "-x", geo["want"])
         hidden = not geo["visible"]
         if hidden:
             probe_at = time.time() + HIDDEN_PROBE
-        # desenha mesmo escondida: o frame guardado pelo tmux fica sempre atual
+        # draws even when hidden: the frame kept by tmux is always current
         rows[:] = fresh
         h = geo["h"]
         frame = "\x1b[H" + "".join(f"{ln}\x1b[K\r\n" for ln in lines[:h - 1]) + "\x1b[J"
@@ -131,18 +121,18 @@ def run():
             sys.stdout.flush()
             last = frame
     def bounce():
-        # devolve o foco para o painel real da janela
+        # gives the focus back to the real pane of the window
         tmux("select-pane", "-t", me, "-l")
     try:
         draw()
         tmux("set", "-p", "-t", me, "@sidebar-ready", "1")
         buf = ""
         while True:
-            # erro numa volta do laco vai para o log e a sidebar segue viva (o pane nasce com exec: se o processo morre, a sidebar some)
+            # an error in a loop iteration goes to the log and the sidebar stays alive (the pane is born with exec: if the process dies, the sidebar is gone)
             try:
                 r, _, _ = select.select([fd, wake_r], [], [], 1.0)
                 reap_children()
-                # o tmux nao avisa quando o mouse sai da sidebar: sem evento por ~2 s, some o x do hover
+                # tmux does not tell when the mouse leaves the sidebar: with no event for ~2 s, the hover x goes away
                 if HOVER[0] is not None and fd not in r and time.time() - last_mouse > 2:
                     HOVER[0] = None
                 if wake_r in r:
@@ -152,8 +142,8 @@ def run():
                         pass
                     draw()
                 if not r:
-                    # escondida: sem list-panes; de tempos em tempos (os hooks `wake` sao o caminho normal) so confere
-                    # se a janela voltou a ficar ativa e a sessao a ter cliente
+                    # hidden: no list-panes; from time to time (the `wake` hooks are the normal path) it only checks
+                    # whether the window became active again and the session has a client again
                     if hidden:
                         if time.time() < probe_at:
                             continue
@@ -167,7 +157,7 @@ def run():
                     continue
                 data = os.read(fd, 4096)
                 if not data:
-                    break  # EOF: o terminal sumiu
+                    break  # EOF: the terminal is gone
                 buf += data.decode("utf-8", "ignore")
                 events, buf = parse_input(buf)
                 for ev in events:
@@ -175,7 +165,7 @@ def run():
                         _, btn, _x, y, kind = ev
                         last_mouse = time.time()
                         if btn >= 32 and btn not in (64, 65):
-                            # movimento do mouse: so redesenha quando muda a linha sob o cursor
+                            # mouse movement: only redraws when the row under the cursor changes
                             row = rows[y - 1] if 0 < y <= len(rows) else None
                             hv = y - 1 if row and row[0] == "pane" else None
                             if hv != HOVER[0]:
@@ -183,33 +173,33 @@ def run():
                                 draw()
                             continue
                         if btn in (64, 65) and kind == "M":
-                            # so troca de janela (na sessao da sidebar); o foco so volta ao painel real se a propria sidebar estava ativa
+                            # only switches window (in the sidebar's session); the focus only goes back to the real pane if the sidebar itself was active
                             tmux("select-window", "-t", f"{session}:{'+' if btn == 65 else '-'}", ";",
                                  "if-shell", "-F", "-t", me, "#{pane_active}", f"select-pane -t {me} -l")
                         elif (kind == "M" and btn == 0) or (kind == "m" and btn in (0, 1)):
                             row = rows[y - 1] if 0 < y <= len(rows) else None
                             xhit = bool(row and row[0] == "pane" and _x >= width - 3 and HOVER[0] == y - 1)
                             if btn == 0 and xhit != (kind == "m"):
-                                # clique no x: ignora o apertar, age no soltar
+                                # click on the x: ignores the press, acts on the release
                                 if kind == "M":
                                     draw()
                                     continue
                             if kind == "m" and btn == 0 and not xhit:
                                 continue
                             if row is not None and kind == "M" and btn == 0:
-                                EMPTY_CLICK[0] = 0.0  # clique numa linha de verdade no meio: o duplo clique em area vazia recomeca
+                                EMPTY_CLICK[0] = 0.0  # click on a real row in between: the double click on an empty area starts over
                             if row and row[0] == "new" and btn == 0 and (y > 1 or _x >= width - 3):
                                 new_detached(tmux("display", "-p", "-t", session, "#{pane_current_path}"))
                             elif row and row[0] == "pane":
                                 wid, pid, npanes = row[1]
                                 if btn == 1 or xhit:
-                                    # age no SOLTAR do botao: fechar no apertar troca o foco antes do release e o terminal cola a selecao
-                                    # ultimo painel real: fecha a janela de uma vez (senao sobra so a sidebar)
+                                    # acts on button RELEASE: closing on press changes the focus before the release and the terminal pastes the selection
+                                    # last real pane: closes the window at once (otherwise only the sidebar is left)
                                     tmux("kill-window" if npanes == 1 else "kill-pane", "-t", wid if npanes == 1 else pid)
                                 else:
                                     tmux("select-window", "-t", wid, ";", "select-pane", "-t", pid)
                             elif row is None and btn == 0 and kind == "M":
-                                # duplo clique em area vazia (linha em branco ou abaixo da lista): nova aba, pelo processo solto
+                                # double click on an empty area (blank row or below the list): new tab, through the detached process
                                 t = time.time()
                                 if t - EMPTY_CLICK[0] < 0.4:
                                     EMPTY_CLICK[0] = 0.0
@@ -224,7 +214,7 @@ def run():
                         draw()
             except OSError as e:
                 if e.errno in (errno.EBADF, errno.EIO):
-                    break  # tty sumiu: sair em vez de girar no tratamento de erro
+                    break  # tty is gone: exit instead of spinning in the error handling
                 log_error()
                 time.sleep(1)
             except Exception:
@@ -236,4 +226,4 @@ def run():
             sys.stdout.write("\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
             sys.stdout.flush()
         except (termios.error, OSError):
-            pass  # tty ja foi embora: nada a restaurar
+            pass  # tty is already gone: nothing to restore
