@@ -1,4 +1,4 @@
-"""Test infra: isolated tmux server + helpers (used by reproduce.py and the test_*.py files).
+"""Test infra: isolated tmux server + helpers (used by reproduce.py and the test files).
 
 Nothing here touches the user's tmux: the server lives on a temporary socket (tmux -S)
 and the script is copied to a temporary directory.
