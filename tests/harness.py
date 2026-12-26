@@ -279,7 +279,7 @@ def mouse(srv, pane, y, x=5):
 
 def stale_trial(srv, sbs, cur, target, limit=1.5):
     """Clicks tab `target` through the sidebar of `cur` and measures how long the new sidebar stays wrong."""
-    mouse(srv, sbs[cur], y=target + 1)
+    mouse(srv, sbs[cur], y=target)
     t0 = time.perf_counter()
     switched = wrong = None
     while time.perf_counter() - t0 < limit:

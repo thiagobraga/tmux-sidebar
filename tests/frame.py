@@ -22,7 +22,7 @@ class StaleFrame(Base):
             cur = target
 
     def test_hidden_sidebar_frame_highlights_own_window_and_has_no_hover_mark(self):
-        mouse(self.srv, self.sbs[1], y=4)  # clicks tab 3 through the sidebar of window 1
+        mouse(self.srv, self.sbs[1], y=3)  # clicks tab 3 through the sidebar of window 1
         self.assertTrue(wait_until(lambda: self.srv.t("display", "-p", "-t", "t:", "#{window_index}") == "3"))
 
         def settled():
@@ -40,6 +40,15 @@ class StaleFrame(Base):
         marked = [SGR.sub("", ln).strip() for ln in lines if "\x1b[7m" in ln]
         self.assertEqual(len(marked), 1, marked)
         self.assertTrue(marked[0].startswith("3"), f"highlighted {marked[0]!r}")
+
+
+class Header(Base):
+    def test_list_starts_on_the_first_row_without_a_header(self):
+        mod = self.srv.load_module()
+        rows = []
+        lines = mod.render("t", rows, 26, self.sbs[1], {})
+        self.assertTrue(SGR.sub("", lines[0]).startswith("1"), lines[0])
+        self.assertEqual(rows[0][0], "pane")
 
 
 class SidebarRace(unittest.TestCase):
@@ -131,7 +140,7 @@ class NarrowWindow(Base):
         self.assertTrue(wait_until(resizes, timeout=3.0), "the sidebar did not even try to reach the requested width")
         time.sleep(0.5)  # deliberate wait: lets the request and the redraw it causes settle
         start = len(srv.calls())
-        for y in (2, 3, 2, 3):
+        for y in (1, 2, 1, 2):
             hover(srv, self.sbs[1], y=y)  # each row change redraws
             time.sleep(0.05)
         time.sleep(2.5)  # deliberate wait: >= 2 ticks of 1 s without an event

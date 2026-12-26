@@ -92,8 +92,6 @@ def render(session, rows_out, width, me=None, geo=None):
     nw = max([len(w["idx"]) for w in wins] + [1])
     lines = []
     rows_out.clear()
-    lines.append(f"{dim}{clip(' TABS', width - 3)}{rst}{dim} + {rst}")
-    rows_out.append(("new", None))
     for w in wins:
         n = len(w["panes"])
         # each sidebar highlights its OWN window: it only shows up with the window active, so the frame kept while hidden stays correct

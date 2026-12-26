@@ -45,8 +45,8 @@ class ClickRows(Base):
         self.addCleanup(os.kill, pid, signal.SIGCONT)
         srv.t("select-window", "-t", ids[1])  # back: tmux shows the stale frame and the process does not redraw
         screen = srv.capture(self.sbs[1]).splitlines()
-        self.assertIn("tab 2", SGR.sub("", screen[2]), f"the screen should show the old list:\n{screen[:6]}")
-        send(srv, self.sbs[1], "\x1b[<0;5;3M\x1b[<0;5;3m")  # clicks the row that the screen shows as "tab 2"
+        self.assertIn("tab 2", SGR.sub("", screen[1]), f"the screen should show the old list:\n{screen[:6]}")
+        send(srv, self.sbs[1], "\x1b[<0;5;2M\x1b[<0;5;2m")  # clicks the row that the screen shows as "tab 2"
         os.kill(pid, signal.SIGCONT)
         self.assertTrue(wait_until(lambda: srv.active_window_id() == ids[2], timeout=3.0),
                         f"click acted on another tab: active window {srv.active_window_id()}, expected {ids[2]} (tab 2)")
@@ -82,7 +82,7 @@ class ClickBinding(unittest.TestCase):
     def test_click_on_tab_selects_it_without_focusing_the_sidebar(self):
         srv = self.srv
         self.assertEqual(srv.t("display", "-p", "-t", "t:1", "#{pane_id}"), self.real[1])
-        srv.click(5, 4)  # row of tab 3 (1 is the header)
+        srv.click(5, 3)  # row of tab 3
         self.assertTrue(wait_until(lambda: srv.t("display", "-p", "-t", "t:", "#{window_index}") == "3", timeout=4.0),
                         "the click did not select tab 3")
         # the default bind's select-pane runs before the sidebar sees the click: with tab 3 active it would already be in the record
@@ -90,7 +90,7 @@ class ClickBinding(unittest.TestCase):
 
     def test_middle_click_closes_tab_without_focusing_the_sidebar(self):
         srv = self.srv
-        srv.click(5, 4, button=1)  # middle click on tab 3
+        srv.click(5, 3, button=1)  # middle click on tab 3
         self.assertTrue(wait_until(lambda: 3 not in srv.sidebars(), timeout=4.0), "the middle click did not close tab 3")
         self.assertNotIn(self.sbs[1], self.selected(), "the sidebar became the active pane during the middle click")
 
@@ -111,7 +111,7 @@ class HoverIdle(Base):
 
     def test_hover_mark_clears_after_idle(self):
         srv = self.srv
-        hover(srv, self.sbs[1], y=2)
+        hover(srv, self.sbs[1], y=1)
         self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0), "hover did not show the x")
         t0 = time.time()
         time.sleep(0.8)  # deliberate wait: the assertion below is itself "still shows 0.8 s after the last event"
@@ -227,7 +227,7 @@ class NewTabClick(unittest.TestCase):
         srv.sb("sync")
         sbs = srv.wait_ready(2)
         srv.t("select-window", "-t", "t:1")
-        mouse(srv, sbs[1], y=5)  # "+ new tab" row
+        mouse(srv, sbs[1], y=4)  # "+ new tab" row
         self.assertTrue(wait_until(lambda: len(srv.sidebars()) == 3 and srv.t("display", "-p", "-t", "t:3", "#{pane_id}"),
                                    timeout=4.0), f"new window without a sidebar: {srv.sidebars()}")
         loop_pid = srv.t("display", "-p", "-t", sbs[1], "#{pane_pid}")
@@ -236,7 +236,7 @@ class NewTabClick(unittest.TestCase):
         # observable without a clock: the caller of new-window was not the sidebar's loop process
         self.assertNotEqual(made[0][0], loop_pid, "new() ran inside the loop process (blocks clicks for up to 0.6 s)")
         # and the loop did not get stuck: the sidebar of window 1 keeps responding
-        hover(srv, sbs[1], y=2)
+        hover(srv, sbs[1], y=1)
         self.assertTrue(wait_until(lambda: "×" in srv.capture(sbs[1]), timeout=2.0))
 
 
@@ -257,8 +257,8 @@ class EmptyAreaDoubleClick(unittest.TestCase):
     def test_double_click_on_blank_area_creates_window_single_click_does_not(self):
         srv = self.srv
         press = "\x1b[<0;5;{y}M\x1b[<0;5;{y}m"
-        send(srv, self.sbs[1], press.format(y=4))  # blank row (a single click)
-        hover(srv, self.sbs[1], y=2)  # events arrive in order: once the hover x shows, the earlier click has already been handled
+        send(srv, self.sbs[1], press.format(y=3))  # blank row (a single click)
+        hover(srv, self.sbs[1], y=1)  # events arrive in order: once the hover x shows, the earlier click has already been handled
         self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
         self.assertEqual(self.made(), [], "a single click opened a tab")
         send(srv, self.sbs[1], press.format(y=9) * 2)  # below the list, two clicks in a row
@@ -273,19 +273,19 @@ class EmptyAreaDoubleClick(unittest.TestCase):
         srv = self.srv
         press = "\x1b[<0;5;{y}M\x1b[<0;5;{y}m"
         # blank, row of tab 1 (already active: no window change), blank: all well within 0.4 s
-        send(srv, self.sbs[1], press.format(y=4) + press.format(y=2) + press.format(y=4))
-        hover(srv, self.sbs[1], y=2)  # events arrive in order: once the hover x shows, the earlier clicks have already been handled
+        send(srv, self.sbs[1], press.format(y=3) + press.format(y=1) + press.format(y=3))
+        hover(srv, self.sbs[1], y=1)  # events arrive in order: once the hover x shows, the earlier clicks have already been handled
         self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
         time.sleep(1.0)  # deliberate wait: `new` goes out in a detached process, so the wrong window takes a while to show up
         self.assertEqual(self.made(), [], "a click on a tab in between did not break the double click")
 
     def test_two_slow_clicks_do_not_count_as_double(self):
         srv = self.srv
-        press = "\x1b[<0;5;4M\x1b[<0;5;4m"
+        press = "\x1b[<0;5;3M\x1b[<0;5;3m"
         send(srv, self.sbs[1], press)
         time.sleep(0.6)  # deliberate wait: the double click window is 0.4 s
         send(srv, self.sbs[1], press)
-        hover(srv, self.sbs[1], y=2)
+        hover(srv, self.sbs[1], y=1)
         self.assertTrue(wait_until(lambda: "×" in srv.capture(self.sbs[1]), timeout=2.0))
         self.assertEqual(self.made(), [], "two slow clicks opened a tab")
 
