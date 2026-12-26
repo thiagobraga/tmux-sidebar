@@ -196,6 +196,27 @@ class WheelSwitch(unittest.TestCase):
                         "the focus did not go back to the real pane of window 1")
 
 
+class WheelThrottle(Base):
+    """The burst of wheel events of one gesture (touchpad) switches one tab, not one per event."""
+
+    def window(self):
+        return self.srv.t("display", "-p", "-t", "t:", "#{window_index}")
+
+    def test_burst_of_wheel_events_switches_one_tab(self):
+        # fewer events than windows: an unthrottled wheel cannot wrap back to window 2
+        send(self.srv, self.sbs[1], "\x1b[<65;5;3M" * 3)
+        self.assertTrue(wait_until(lambda: self.window() != "1"), "the wheel did not switch tabs")
+        time.sleep(0.3)  # deliberate wait: gives extra switches time to show up (there is no event to wait for)
+        self.assertEqual(self.window(), "2", "the burst switched more than one tab")
+
+    def test_wheel_events_spaced_apart_each_switch_a_tab(self):
+        send(self.srv, self.sbs[1], "\x1b[<65;5;3M")
+        self.assertTrue(wait_until(lambda: self.window() == "2"))
+        time.sleep(0.3)  # past WHEEL_GAP: the next event is another gesture
+        send(self.srv, self.sbs[1], "\x1b[<65;5;3M")
+        self.assertTrue(wait_until(lambda: self.window() == "3"), "the second gesture did not switch tabs")
+
+
 class NewTabClick(unittest.TestCase):
     """Item 8b: the click on "+ new tab" creates the window, but outside the loop process (new() waits up to 0.6 s)."""
 

@@ -6,7 +6,7 @@ Tab sidebar for tmux, in the style of the VSCode terminal list.
 - A window with splits becomes a tree (`┌ ├ └`), one row per pane.
 - Agent icon: `✳` Claude, `◆` opencode, `◎` Codex, `$` shell.
 - Color: green = working, orange = asked for attention (bell), no color = normal.
-- Mouse: click selects, middle click closes the pane, `+` creates a tab, scroll switches tabs.
+- Mouse: click selects, middle click closes the pane, `+` creates a tab, scroll switches tabs (at most one every 0.15 s, so one touchpad gesture does not skip several).
 - Double click on the empty area of the sidebar (blank row or below the list) also creates a tab.
 - No fixed background color: works in light and dark themes.
 
