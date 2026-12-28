@@ -42,6 +42,25 @@ class StaleFrame(Base):
         self.assertTrue(marked[0].startswith("3"), f"highlighted {marked[0]!r}")
 
 
+class HiddenList(Base):
+    """A hidden sidebar holds the current tab list: tmux shows that frame as soon as the window comes back."""
+
+    def frame(self, index):
+        return SGR.sub("", self.srv.capture(self.sbs[index]))
+
+    def test_renamed_tab_reaches_the_hidden_sidebars(self):
+        self.srv.t("select-pane", "-t", "t:4.1", "-T", "renamed")
+        for i in (2, 3, 4):
+            self.assertTrue(wait_until(lambda: "renamed" in self.frame(i)),
+                            f"hidden sidebar {i} kept the old list:\n{self.frame(i)}")
+
+    def test_closed_tab_leaves_the_hidden_sidebars(self):
+        self.srv.t("kill-window", "-t", "t:4")
+        for i in (2, 3):
+            self.assertTrue(wait_until(lambda: "tab 4" not in self.frame(i)),
+                            f"hidden sidebar {i} still lists the closed tab:\n{self.frame(i)}")
+
+
 class Header(Base):
     def test_list_starts_on_the_first_row_without_a_header(self):
         mod = self.srv.load_module()

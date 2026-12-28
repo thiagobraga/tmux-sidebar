@@ -91,6 +91,7 @@ def render(session, rows_out, width, me=None, geo=None):
     green, orange, rev = "\x1b[32m", "\x1b[33m", "\x1b[7m"
     nw = max([len(w["idx"]) for w in wins] + [1])
     lines = []
+    listed = []  # the list without highlight and hover: the same in every sidebar of the session
     rows_out.clear()
     for w in wins:
         n = len(w["panes"])
@@ -108,6 +109,7 @@ def render(session, rows_out, width, me=None, geo=None):
             else:
                 num = w["idx"] if i == 0 else " "
                 conn = "┌" if i == 0 else ("└" if i == n - 1 else "├")
+            listed.append((w["id"], p["id"], num, conn, icon, title))
             sel = here and p["active"]
             hov = HOVER[0] == len(lines)
             red = "\x1b[31m"
@@ -124,6 +126,8 @@ def render(session, rows_out, width, me=None, geo=None):
                     line = f"{dim}{pre}{rst}{color}{icon}{rst} {clip(title, width - 1 - len(pre) - 2)} "
             lines.append(line)
             rows_out.append(("pane", (w["id"], p["id"], n)))
+    if geo:  # empty: `me` is not in this session (the draw loop relies on it)
+        geo["list"] = tuple(listed)
     lines.append("")
     lines.append(f"{dim} + new tab{rst}")
     rows_out.append(None)

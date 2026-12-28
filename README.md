@@ -69,6 +69,7 @@ run-shell -b "~/.local/bin/tmux-sidebar sync"
 - `client-attached` makes the sidebar redraw at once when you come back to the session.
 - Do not use `pkill -WINCH` in the hooks: it wakes all sidebars, of all sessions.
 - A visible sidebar updates every 1 s.
+- When the tab list changes, the visible sidebar redraws the hidden ones of its session once, so a tab switch never shows an old list.
 - A hidden sidebar does not list the panes: every ~5 s it only asks tmux whether it became visible again.
 - Without the hooks everything still works, only with up to ~5 s of delay when going back to a window.
 
