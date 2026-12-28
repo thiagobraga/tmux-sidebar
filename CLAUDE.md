@@ -29,7 +29,7 @@ tmux-sidebar is a tab sidebar for tmux, in the style of the VSCode terminal list
 - Never silently overwrite or delete user data. The script closes panes and windows (`prune`, middle click, the hover `x`): any new close path must be explicit, and must never close a pane that is not a sidebar or one the user clicked.
 - A failure inside the sidebar must not kill it. The draw loop logs the error and keeps running.
 - Runtime files (log, `sync` lock) live in `$XDG_RUNTIME_DIR` first, then the temp dir, with the uid in the name, private to the user.
-- Never call `pkill -WINCH` or anything that wakes every sidebar. Use `tmux-sidebar wake`, which only touches visible ones.
+- Never call `pkill -WINCH` or anything that wakes every sidebar. Use `tmux-sidebar wake`, which only touches visible ones. The one exception is `refresh_hidden`: the hidden sidebars of one session, once per tab list change.
 
 ## Commands
 

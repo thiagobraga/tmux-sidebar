@@ -126,6 +126,19 @@ def wake():
                 pass
 
 
+def refresh_hidden(session):
+    # tmux shows the frame kept by a hidden sidebar as soon as its window comes back: redraws them after the tab list changes
+    out = tmux("list-panes", "-s", "-t", session, "-F",
+               SEP.join(["#{pane_pid}", "#{window_active}", "#{@sidebar}", "#{pane_start_command}"]))
+    for line in out.splitlines():
+        pid, active, flag, start = (line.split(SEP) + ["", "", ""])[:4]
+        if active != "1" and is_sidebar(flag, start):
+            try:
+                os.kill(int(pid), signal.SIGWINCH)
+            except (ValueError, OSError):
+                pass
+
+
 def nav(direction, pane=None):
     # walks through the real panes of all tabs of the session, in order (panes of the window, then the next tab), wrapping around at the ends
     where = ["-t", pane] if pane else []

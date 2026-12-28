@@ -10,7 +10,7 @@ import traceback
 import tty
 
 from sidebar.core import is_visible, runtime_path, tmux
-from sidebar.ctl import new_detached, reap_children
+from sidebar.ctl import new_detached, reap_children, refresh_hidden
 from sidebar.render import HOVER, render
 
 
@@ -75,6 +75,7 @@ def run():
     sys.stdout.flush()
     rows = []
     last = None
+    listed = None  # tab list of the last draw
     width = 26
     hidden = False  # the window was hidden at the last draw
     probe_at = 0.0  # next visibility probe (only when hidden)
@@ -88,7 +89,7 @@ def run():
     signal.set_wakeup_fd(wake_w)
     signal.signal(signal.SIGWINCH, lambda *_: None)
     def draw():
-        nonlocal last, width, hidden, probe_at, asked, session
+        nonlocal last, listed, width, hidden, probe_at, asked, session
         geo = {}
         # `rows` only changes after the early returns (wrong width, no geo): click/hover use the rows of the last frame computed for the screen
         fresh = []
@@ -122,6 +123,11 @@ def run():
             sys.stdout.write(frame)
             sys.stdout.flush()
             last = frame
+        if geo["list"] != listed:
+            listed = geo["list"]
+            # only the visible one asks: a hidden sidebar woken by this would wake the others back
+            if not hidden:
+                refresh_hidden(session)
     def bounce():
         # gives the focus back to the real pane of the window
         tmux("select-pane", "-t", me, "-l")
